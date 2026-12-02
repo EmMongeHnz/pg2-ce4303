@@ -67,11 +67,11 @@ Confirmar o descartar las cuatro apuestas técnicas antes de construir encima, y
 - [x] Cumple 0b: la pose del plato se estima de forma estable con parte de los marcadores tapados (3)
 - [ ] Cumple 0c: ≥30 fps con 8k triángulos en la Pi 3 (si no se alcanza: bajar a 720p o reducir LOD-low, y documentarlo) (4)
 - [ ] Cumple 0d: el reflejo es visible con la iluminación prevista para la demo (5)
-- [ ] El repo compila/arranca en esqueleto en las tres máquinas (1)
+- [x] El repo compila/arranca en esqueleto en las tres máquinas (1)
 
 **Notas**
 
-- M0.1: compilado en la PC; falta compilar en worker B y en la Pi.
+- M0.1: compilado y en uso en las tres máquinas: host, laptop B y Pi 3 corrieron la red, los workers, el agente y el renderer reales (ver M2.6, M4.4 y M5).
 - M0.2: aprobado por USB (≈27 fps, 480×640 con intrínsecas); el respaldo `.r3d` no hizo falta y su lector sigue sin probarse con un archivo real.
 - M0.3: aprobado con el anillo real: estática, pasos de 30° y oclusión.
 - M0.4: renderer y builds DRM/GLES2 verificados en PC; falta medir fps en la Pi 3.
@@ -144,7 +144,7 @@ Todo el tráfico entre los 3 nodos va por TCP con TLS 1.3 y autenticación mutua
 
 - [x] Cumple que los 3 nodos se conectan e intercambian `HEARTBEAT` (6)
 - [ ] Cumple que Wireshark muestra solo TLS 1.3 (2,6)
-- [ ] Cumple que se rechaza un cliente sin certificado y uno con certificado de otra CA (2,6)
+- [x] Cumple que se rechaza un cliente sin certificado y uno con certificado de otra CA (2,6)
 - [ ] Cumple que el protocolo queda congelado (3,4,7)
 
 **Notas**
@@ -157,7 +157,7 @@ Todo el tráfico entre los 3 nodos va por TCP con TLS 1.3 y autenticación mutua
 - M2.6: topología hub-and-spoke (el host escucha, worker B y la Pi se conectan) en C (`net/`: `astrea-netd` y `libastrea-net.a`, con `astrea_common.link` como cliente Python del demonio); `astrea-net-check serve|connect` verifica los enlaces. Validado en loopback con 3 nodos y certificados distintos, y en las máquinas reales: host (PC), laptop B (worker) y Pi 3 (worker y device-agent) conectados a la vez con `astrea-net-check`. La Pi negocia ChaCha20-Poly1305 con `--prefer-chacha20` (pasos en `docs/protocol.md`, sección 10). Desde la migración a C, las 21 pruebas del enlace, las 8 de TLS y las del agente y de `astrea-host` pasan contra el demonio en C, y también con AddressSanitizer y UndefinedBehaviorSanitizer (`make -C net SAN=1`) sin errores ni fugas; y el equipo lo probó en las máquinas reales (host, laptop B y Pi 3): red segura con el demonio en C, captura de una figura nueva, reconstrucción distribuida, `astrea-host` con el agente en C de la Pi, modelo recibido por `MODEL_PUSH` y botones moviendo el holograma, todo funcionando. Sigue pendiente la captura de Wireshark.
 - M2.7: especificación en `docs/protocol.md` (versionada con `git add -f`), con la guía de prueba en las máquinas reales.
 - M2.8: certificados de ejemplo en `pki/example/` (CA y nodos con claves de prueba, agregados con `git add -f`).
-- Criterios: el rechazo de clientes sin certificado o de otra CA, TLS 1.3 y el intercambio de `HEARTBEAT` están cubiertos por `tests/unit/test_tls.py` y `tests/unit/test_secure_link.py` (incluye un proxy que comprueba que lo único en la red son registros TLS). Los 3 nodos reales ya se conectan e intercambian `HEARTBEAT`; sigue sin marcarse Wireshark (captura en el host) y el rechazo con `openssl s_client` desde una máquina real (sección 10 de `docs/protocol.md`). El protocolo queda propuesto como congelado, pendiente de acuerdo del equipo.
+- Criterios: el rechazo de clientes sin certificado o de otra CA, TLS 1.3 y el intercambio de `HEARTBEAT` están cubiertos por `tests/unit/test_net_tls.py` y `tests/unit/test_secure_link.py` (contra el demonio en C) (incluye un proxy que comprueba que lo único en la red son registros TLS). Los 3 nodos reales ya se conectan e intercambian `HEARTBEAT`; el criterio de rechazo se marca con esas pruebas; siguen pendientes Wireshark (captura en el host) y repetir el rechazo con `openssl s_client` desde una máquina real (sección 10 de `docs/protocol.md`). El protocolo queda propuesto como congelado, pendiente de acuerdo del equipo.
 - M2.8: `.gitignore` excluye `pki/**/*.key` y `pki/**/*.pem`, así que los de ejemplo (CA y nodos con claves de prueba, nunca las de la demo) se agregan con `git add -f` o con una excepción `!` en `.gitignore`. Se incluyen en el paquete final junto con `config.toml` y el overlay (ver M7).
 - Entregables: `common/` (protocolo, TLS, config), `pki/`, pruebas de protocolo, especificación escrita.
 
@@ -182,7 +182,7 @@ De vistas RGB-D con pose a un GLB limpio con dos LOD, primero en datos sintétic
 
 - [ ] Cumple error de ángulo ArUco < 1° contra posiciones marcadas en el plato (1)
 - [x] Cumple Chamfer de la prueba sintética bajo el umbral (2,3,5,8)
-- [ ] Cumple que las mallas reales respetan el presupuesto de triángulos y tienen una sola componente (1,4,5,6,7)
+- [x] Cumple que las mallas reales respetan el presupuesto de triángulos y tienen una sola componente (1,4,5,6,7)
 
 **Notas**
 
@@ -195,6 +195,7 @@ De vistas RGB-D con pose a un GLB limpio con dos LOD, primero en datos sintétic
 - M3.7: muestreo bilineal de profundidad y color, pesos por vista (ángulo de incidencia y profundidad), color en float, rejilla ajustada al objeto con vóxel de 0.65 mm, `lod-full.glb` sin tope de triángulos (high/low conservan 30k/8k para la Pi), promedio de todos los frames y poses de la ventana estable, y refinamiento opcional de pose (`--refine-poses turntable|azimuth|icp`). Medido solo con datos sintéticos (`docs/m3/synthetic-test.md`); el ruido real de la TrueDepth no está medido. El renderer gana `--up-axis z` y `--rotate-z` para ver estos GLB.
 - M3.8: `coordinator.mesh_metrics`: exactitud y completitud por separado.
 - Umbral de Chamfer fijado: exactitud (reconstrucción → original) con media ≤ 2 vóxeles y p95 ≤ 4 vóxeles, en la corrida sin ruido; la completitud solo se reporta, sobre las caras visibles. Resultado: media 0.16 vóxeles y p95 0.38 vóxeles, cumplido (`docs/m3/synthetic-test.md`).
+- Mallas reales: los escaneos `kana_2` (46 vistas, 0.65 mm) y `cup` (59 vistas) dieron `lod-high` de 29912 y 29620 caras y `lod-low` de 7992, con una sola componente en cada nivel (ver M4.4). `lod-full` no tiene tope por diseño.
 - Entregables: `host/capture-service/`, núcleo de fusión reutilizable por `worker/`, post-proceso en `host/coordinator/`, prueba sintética en `tests/`.
 
 ---
@@ -213,7 +214,7 @@ La reconstrucción se reparte entre ≥3 workers y da el mismo resultado que en 
 
 **Criterio de aceptación/éxito**
 
-- [ ] Cumple que 3 workers dan el mismo resultado que 1 (tolerancia ε) (1,2)
+- [x] Cumple que 3 workers dan el mismo resultado que 1 (tolerancia ε) (1,2)
 - [ ] Cumple que el speedup queda reportado (5)
 - [x] Cumple que si se mata un worker a mitad del trabajo, la reconstrucción igual termina (4)
 
@@ -234,8 +235,8 @@ Un solo binario de visualización en PC y en la Pi, con el host como fuente de v
 
 **Tareas**
 
-- [ ] M5.1: `renderer` (C + raylib): `--mode viewer|hologram --lod high|low`, carga GLB; Depende de: M0.1, M3.6;
-- [ ] M5.2: Cámara orbital (yaw, pitch, zoom) y autorrotación opcional; Depende de: M5.1;
+- [x] M5.1: `renderer` (C + raylib): `--mode viewer|hologram --lod high|low`, carga GLB; Depende de: M0.1, M3.6;
+- [x] M5.2: Cámara orbital (yaw, pitch, zoom) y autorrotación opcional; Depende de: M5.1;
 - [ ] M5.3: Modo `hologram`: fondo negro, espejado según orientación del panel, iluminación alta, `PLATFORM_DRM` en la Pi; Depende de: M0.4, M0.5, M5.1;
 - [x] M5.4: Socket Unix entre el proceso Python local y el renderer; Depende de: M5.1;
 - [x] M5.5: Host: combina mouse local e `INPUT_EVENT` remoto; emite `CAMERA_STATE{yaw, pitch, zoom, modelId}` al cambiar, ≤60 Hz; Depende de: M2.4, M5.2, M5.4;
@@ -303,6 +304,7 @@ Cubrir todas las secciones que pide `especificacion.md`. Avanza en paralelo desd
 
 **Notas**
 
+- Avance: borrador del paper en `docs/paper/main.tex` (LaTeX IEEEtran para Overleaf, agregado con `git add -f`), con las secciones del enunciado y seis figuras en TikZ (arquitectura, componentes, cableado, dos secuencias y funcionalidades). Compila con pdfLaTeX. Sincronizado con el código al 2 de diciembre: red, agente, fusión, worker, despachador y servicio del host en C, `libholo`, reasignación ante fallos, resultados del driver y del agente en la Pi e instrucciones con los targets de `make`. Siguen como `\pendiente` los datos que solo tiene el equipo; por eso no se marca ninguna tarea ni criterio de M7. El README ya explica cómo compilar, generar certificados y ejecutar cada nodo (M7.7); la tarea se marca al cerrar M6, cuando los pasos queden validados en la maqueta.
 - Entregables: paper en `docs/`, diagramas, README; junto con el código fuente y los archivos de ejecución (certificados de ejemplo, `config.toml`, overlay).
 
 ---
