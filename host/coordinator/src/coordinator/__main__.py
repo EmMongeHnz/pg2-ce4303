@@ -1,6 +1,6 @@
 """Distributed reconstruction: `astrea-coordinator reconstruct <sessions>` fuses the views on the connected workers.
 
-Start the hub with this command, then launch `astrea-worker --name <node>` on each worker machine (they
+Start the hub with this command, then launch `worker/build/astrea-worker --name <node>` (`make worker NAME=<node>`) on each worker machine (they
 wait for the hub and reconnect on their own). The output is the same as `astrea-reconstruct`: lod-{full,high,low}.glb
 and report.json.
 

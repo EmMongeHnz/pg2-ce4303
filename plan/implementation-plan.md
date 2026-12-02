@@ -87,7 +87,7 @@ Se necesita un segundo computador del equipo que haga de worker B.
 - **Vistas:** N ≈ 36. Opcionalmente, una segunda pasada con el teléfono más alto para cubrir la parte superior.
 
 ### Paralelización (`worker`)
-**TSDF propia en NumPy** (volumen de distancias con signo truncadas) sobre una rejilla densa común: un cubo de 25 cm a 192³ (~1.3 mm/vóxel, ~80 MB).
+**TSDF propia en C** (`fusion/`, volumen de distancias con signo truncadas; el mismo código lo usan el worker y el programa de un solo nodo `astrea-fuse`) sobre una rejilla densa común: un cubo de 25 cm a 192³ (~1.3 mm/vóxel, ~80 MB).
 
 Cada worker recibe un subconjunto de vistas con sus poses y hace:
 1. Recorte por profundidad (20–50 cm).
@@ -218,7 +218,7 @@ Reset de vista y siguiente modelo no tienen botón: solo existen en el teclado d
 
 ## Red y seguridad (`net/`, en C)
 
-El enunciado del curso exige C o Rust para el driver y la red segura, así que **toda la red está en C** sobre OpenSSL (`net/`). El cómputo (captura, TSDF, mallado) sigue en Python y no abre sockets de red.
+El enunciado del curso exige C o Rust para el driver y la red segura, así que **toda la red está en C** sobre OpenSSL (`net/`). El worker (`worker/`) también es C y usa directamente `libastrea-net.a`, sin pasar por `astrea-netd`. La captura, el coordinador y el mallado siguen en Python y no abren sockets de red.
 - `libastrea-net.a`: TLS 1.3 con mTLS, framing, el subconjunto de msgpack, `HELLO`, reglas de mensajes, latidos, hub y nodo con reconexión, y el lector de `config.toml`.
 - `astrea-netd`: el demonio de cada nodo. El programa Python lo lanza y le entrega o recibe mensajes completos por un socket Unix local (como el renderer); hay un demonio por enlace (`--link reconstruction` en `hub.port` para los workers y `--link device` en `hub.device-port` para el agente).
 - `astrea-device-agent`: el agente de la Pi, íntegro en C (lee el driver, habla TLS, entrega el estado al renderer e instala los modelos).
@@ -248,7 +248,8 @@ astrea-view/
   device-agent/            # /dev/holo-input reader, mTLS client, renderer socket, model installer
   host/capture-service/    # record3d / .r3d ingestion, ArUco tracking, keyframe selection
   host/coordinator/        # scheduling, TSDF merge, meshing, LOD export, camera state (camera_control)
-  worker/                  # partial TSDF fusion
+  fusion/                  # C fusion core: preprocessing, per-pixel weights, TSDF integration and block merge (libastrea-fusion.a, astrea-fuse)
+  worker/                  # astrea-worker, the C node that fuses the views it is assigned (links net/ and fusion/)
   renderer/                # C + raylib, viewer/hologram modes
   common/                  # message definitions and validation, config, Python client of astrea-netd
   net/                     # secure network in C: libastrea-net.a, astrea-netd, astrea-device-agent

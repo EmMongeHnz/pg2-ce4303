@@ -34,7 +34,7 @@ def test_capture_needs_a_name_and_starts_the_capture():
 def test_worker_needs_a_name_and_the_pi_offers_chacha_first():
     assert "NAME is required" in DryRun("worker", check=False).stderr
     host = DryRun("worker", "NAME=host").stdout
-    assert "--name host" in host and "--prefer-chacha20" not in host and "--verbose" in host
+    assert "worker/build/astrea-worker --config config.toml --name host --verbose" in host and "--prefer-chacha20" not in host
     assert "--name pi" in DryRun("worker", "NAME=pi").stdout and "--prefer-chacha20" in DryRun("worker", "NAME=pi").stdout
     assert "--prefer-chacha20" in DryRun("worker", "NAME=worker-b", "CHACHA=1").stdout
     assert "--max-grid-mib 512" in DryRun("worker", "NAME=pi", "MAX_GRID_MIB=512").stdout

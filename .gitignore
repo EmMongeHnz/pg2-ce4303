@@ -51,3 +51,5 @@ libholo/build/
 libholo/build-san/
 driver/holo-io/*.dtbo
 net/build-san/
+fusion/build-san/
+worker/build-san/

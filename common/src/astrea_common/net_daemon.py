@@ -49,17 +49,17 @@ class DaemonError(RuntimeError):
     pass
 
 
-def FindProgram(name: str, environmentVariable: str | None = None) -> Path:
-    """A program built from net/: the path in the environment variable, or net/build/<name> (built with `make -C net`
-    when it is missing)."""
+def FindProgram(name: str, environmentVariable: str | None = None, directory: Path = NET_DIRECTORY) -> Path:
+    """A program built from a C directory of the repository: the path in the environment variable, or
+    <directory>/build/<name> (built with `make -C <directory>` when it is missing)."""
     configured = os.environ.get(environmentVariable) if environmentVariable else None
     if configured:
         return Path(configured)
-    binary = NET_DIRECTORY / "build" / name
+    binary = directory / "build" / name
     if not binary.exists() and shutil.which("make"):
-        subprocess.run(["make", "-C", str(NET_DIRECTORY)], check=False, capture_output=True)
+        subprocess.run(["make", "-C", str(directory)], check=False, capture_output=True)
     if not binary.exists():
-        raise DaemonError(f"{binary} does not exist; build it with `make -C net` (needs build-essential and libssl-dev)")
+        raise DaemonError(f"{binary} does not exist; build it with `make -C {directory.name}` (needs build-essential, libssl-dev and libzstd-dev)")
     return binary
 
 

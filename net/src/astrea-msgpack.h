@@ -21,6 +21,7 @@ typedef struct {
 void MpWriterInit(MpWriter *writer);
 void MpWriterFree(MpWriter *writer);
 void MpMapHeader(MpWriter *writer, uint32_t count);
+void MpArrayHeader(MpWriter *writer, uint32_t count);
 void MpStr(MpWriter *writer, const char *text);
 void MpStrN(MpWriter *writer, const char *text, size_t length);
 void MpUint(MpWriter *writer, uint64_t value);
@@ -28,6 +29,8 @@ void MpInt(MpWriter *writer, int64_t value);
 void MpBool(MpWriter *writer, bool value);
 void MpFloat64(MpWriter *writer, double value);
 void MpBin(MpWriter *writer, const void *data, size_t length);
+/* Appends bytes that are already encoded MessagePack, for example a value built in another writer. */
+void MpRaw(MpWriter *writer, const void *data, size_t length);
 
 typedef enum { MP_NIL, MP_BOOL, MP_INT, MP_UINT, MP_FLOAT, MP_STR, MP_BIN, MP_ARRAY, MP_MAP } MpType;
 
@@ -57,5 +60,19 @@ bool MpGetDouble(const unsigned char *payload, size_t size, const char *key, dou
 bool MpGetBool(const unsigned char *payload, size_t size, const char *key, bool *out);
 bool MpGetString(const unsigned char *payload, size_t size, const char *key, char *out, size_t capacity);
 bool MpGetBin(const unsigned char *payload, size_t size, const char *key, const unsigned char **data, size_t *length);
+
+/* Navigation of nested values. A span is the encoded bytes of one value, header included, so a span that holds a map
+ * can be searched with the functions above. */
+bool MpFindSpan(const unsigned char *payload, size_t size, const char *key, const unsigned char **span, size_t *spanLength);
+/* Any number (integer or float) as a double. */
+bool MpNumber(const MpValue *value, double *out);
+bool MpGetNumber(const unsigned char *payload, size_t size, const char *key, double *out);
+/* Opens the array under `key`: `reader` is left on its first element and `count` is its length. */
+bool MpOpenArray(const unsigned char *payload, size_t size, const char *key, MpReader *reader, size_t *count);
+/* Takes the next element of an open array or map as a span and moves past it. */
+bool MpNextSpan(MpReader *reader, const unsigned char **span, size_t *spanLength);
+/* The array under `key` as exactly `count` numbers. */
+bool MpGetNumberArray(const unsigned char *payload, size_t size, const char *key, double *out, size_t count);
+bool MpGetIntArray(const unsigned char *payload, size_t size, const char *key, int64_t *out, size_t count);
 
 #endif

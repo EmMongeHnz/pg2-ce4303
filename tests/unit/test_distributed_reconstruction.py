@@ -15,7 +15,7 @@ from coordinator.distributed import Coordinator, DistributedError, SplitEvenly
 from sphere_scene import SMALL_GRID
 from test_distributed_equivalence import Views
 from test_secure_link import FreePort, MakeConfig, WaitUntil
-from worker.service import WorkerService
+from worker_native import WorkerProcess
 
 NODES = {"host": {"roles": ["coordinator", "worker"]}, "worker-b": {"roles": ["worker"]}, "pi": {"roles": ["worker", "device-agent"]}}
 PARAMS = PreprocessParams()
@@ -27,37 +27,22 @@ def SingleNode(views=None):
     return FuseViews(views if views is not None else Views(), PARAMS, SMALL_GRID, FUSION)
 
 
-class SlowWorker(WorkerService):
-    """Takes `delayS` before fusing, long enough for a test to pull the plug in the middle of the job."""
-
-    delayS = 1.5
-
-    async def _Process(self, job):
-        await asyncio.sleep(self.delayS)
-        return await super()._Process(job)
-
-
-class StuckWorker(WorkerService):
-    """Stays connected and answers heartbeats but never finishes a job."""
-
-    async def _Process(self, job):
-        await asyncio.sleep(3600)
+SLOW_WORKER_DELAY_S = 1.5
+STUCK_WORKER_DELAY_S = 3600.0
 
 
 @asynccontextmanager
-async def Cluster(pki, workerNames: list[str], maxGridBytes: dict[str, int] | None = None, kinds: dict[str, type] | None = None):
+async def Cluster(pki, workerNames: list[str], maxGridBytes: dict[str, int] | None = None, delays: dict[str, float] | None = None):
     config = MakeConfig(pki, FreePort(), NODES)
     coordinator = Coordinator(config)
     await coordinator.Start()
-    services = [(kinds or {}).get(name, WorkerService)(config, name, maxGridBytes=(maxGridBytes or {}).get(name)) for name in workerNames]
-    runners = [asyncio.create_task(service.Run()) for service in services]
+    services = [WorkerProcess(config, name, maxGridBytes=(maxGridBytes or {}).get(name), delayS=(delays or {}).get(name)) for name in workerNames]
     try:
         await coordinator.WaitForWorkers(len(workerNames), CONNECT_S)
         yield coordinator, services
     finally:
         for service in services:
-            await service.Stop()
-        await asyncio.gather(*runners, return_exceptions=True)
+            await asyncio.to_thread(service.Stop)
         await coordinator.Stop()
 
 
@@ -79,15 +64,14 @@ def test_split_evenly_interleaves_views():
 def test_distributed_volume_equals_single_node_fusion(pki, workerNames):
     async def scenario():
         views = Views()
-        async with Cluster(pki, workerNames) as (coordinator, services):
+        async with Cluster(pki, workerNames) as (coordinator, _):
             result = await coordinator.Fuse(views, SMALL_GRID, PARAMS, FUSION, coordinator.ConnectedWorkers())
-            return result, [service.jobsDone for service in services]
+            return result
 
-    result, jobsDone = asyncio.run(scenario())
+    result = asyncio.run(scenario())
     single, singleKept = SingleNode()
     AssertSameVolume(result.volume, single)
     np.testing.assert_allclose(result.keptPercent, singleKept)
-    assert jobsDone == [1] * len(workerNames)
     assert sorted(stats.node for stats in result.workers) == sorted(workerNames)
     assert sum(stats.views for stats in result.workers) == 24
 
@@ -129,11 +113,11 @@ def test_when_every_worker_refuses_the_grid_the_run_fails_and_says_why(pki):
 def test_killing_a_worker_in_the_middle_of_the_job_still_finishes_with_the_same_volume(pki):
     async def scenario():
         views = Views()
-        async with Cluster(pki, ["host", "worker-b", "pi"], kinds={"worker-b": SlowWorker}) as (coordinator, services):
+        async with Cluster(pki, ["host", "worker-b", "pi"], delays={"worker-b": SLOW_WORKER_DELAY_S}) as (coordinator, services):
             fusing = asyncio.create_task(coordinator.Fuse(views, SMALL_GRID, PARAMS, FUSION, coordinator.ConnectedWorkers()))
             await WaitUntil(lambda: any(job.node == "worker-b" and job.sentAt for job in coordinator._pending.values()))
             await asyncio.sleep(0.3)
-            await services[1].Stop()
+            services[1].Kill()
             return await fusing
 
     result = asyncio.run(scenario())
@@ -147,7 +131,7 @@ def test_killing_a_worker_in_the_middle_of_the_job_still_finishes_with_the_same_
 
 def test_a_worker_that_never_finishes_is_dropped_after_the_job_timeout(pki):
     async def scenario():
-        async with Cluster(pki, ["host", "worker-b"], kinds={"worker-b": StuckWorker}) as (coordinator, _):
+        async with Cluster(pki, ["host", "worker-b"], delays={"worker-b": STUCK_WORKER_DELAY_S}) as (coordinator, _):
             return await coordinator.Fuse(Views(), SMALL_GRID, PARAMS, FUSION, coordinator.ConnectedWorkers(), jobTimeoutS=1.0)
 
     result = asyncio.run(scenario())
@@ -157,11 +141,11 @@ def test_a_worker_that_never_finishes_is_dropped_after_the_job_timeout(pki):
 
 def test_losing_the_only_worker_fails_with_the_views_it_left_unfused(pki):
     async def scenario():
-        async with Cluster(pki, ["worker-b"], kinds={"worker-b": SlowWorker}) as (coordinator, services):
+        async with Cluster(pki, ["worker-b"], delays={"worker-b": SLOW_WORKER_DELAY_S}) as (coordinator, services):
             fusing = asyncio.create_task(coordinator.Fuse(Views(), SMALL_GRID, PARAMS, FUSION, ["worker-b"]))
             await WaitUntil(lambda: any(job.sentAt for job in coordinator._pending.values()))
             await asyncio.sleep(0.3)
-            await services[0].Stop()
+            services[0].Kill()
             await fusing
 
     with pytest.raises(DistributedError, match="no workers left to fuse 24 of 24 views .*disconnected"):
@@ -248,8 +232,7 @@ async def RunSecondCoordinatorOn(config, views, grid, fusion):
 def test_worker_recovers_from_a_coordinator_that_stopped_halfway_through_sending_a_job(pki):
     async def scenario():
         config = MakeConfig(pki, FreePort(), NODES)
-        service = WorkerService(config, "worker-b")
-        runner = asyncio.create_task(service.Run())
+        service = WorkerProcess(config, "worker-b")
         try:
             first = Coordinator(config)
             await first.Start()
@@ -261,8 +244,7 @@ def test_worker_recovers_from_a_coordinator_that_stopped_halfway_through_sending
             await first.Stop()
             return await RunSecondCoordinatorOn(config, Views(), SMALL_GRID, FUSION)
         finally:
-            await service.Stop()
-            await asyncio.gather(runner, return_exceptions=True)
+            await asyncio.to_thread(service.Stop)
 
     AssertSameVolume(asyncio.run(scenario()).volume, SingleNode()[0])
 
@@ -273,8 +255,7 @@ def test_worker_still_computing_for_a_dead_coordinator_does_not_refuse_the_next_
 
     async def scenario():
         config = MakeConfig(pki, FreePort(), NODES)
-        service = WorkerService(config, "worker-b")
-        runner = asyncio.create_task(service.Run())
+        service = WorkerProcess(config, "worker-b")
         try:
             first = Coordinator(config)
             await first.Start()
@@ -285,8 +266,7 @@ def test_worker_still_computing_for_a_dead_coordinator_does_not_refuse_the_next_
             await first.Stop()
             return await RunSecondCoordinatorOn(config, Views(), SMALL_GRID, FUSION)
         finally:
-            await service.Stop()
-            await asyncio.gather(runner, return_exceptions=True)
+            await asyncio.to_thread(service.Stop)
 
     AssertSameVolume(asyncio.run(scenario()).volume, SingleNode()[0])
 
@@ -312,3 +292,14 @@ def test_a_worker_lost_after_its_job_was_given_up_leaves_no_unread_exception(pki
         del job
         gc.collect()
     assert not [record for record in caplog.records if "never retrieved" in record.getMessage()]
+
+
+def test_worker_exits_cleanly_after_a_job_when_it_is_told_to_stop(pki):
+    """Under `make test-san` a leak or a memory error in the worker makes its exit code non-zero."""
+
+    async def scenario():
+        async with Cluster(pki, ["worker-b"]) as (coordinator, services):
+            await coordinator.Fuse(Views(), SMALL_GRID, PARAMS, FUSION, ["worker-b"])
+            return await asyncio.to_thread(services[0].Stop)
+
+    assert asyncio.run(scenario()) == 0
