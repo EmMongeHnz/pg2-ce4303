@@ -1,4 +1,4 @@
-"""HostService with the real C device agent over mutual TLS: buttons in, the same camera state out to both viewers."""
+"""astrea-host (C) with the real C device agent over mutual TLS: buttons in, the same camera state out to both viewers."""
 
 import asyncio
 import os
@@ -9,8 +9,8 @@ from pathlib import Path
 from astrea_common.holo_event import ButtonCode, EncodeHoloEvent, EventValue
 from astrea_common.messages import InputEvent, InputSource
 from astrea_common.net_daemon import FindProgram
-from astrea_common.render_link import STATE_STRUCT, DecodeState, EncodeInput, InputAction, InputKind, RendererInput
-from coordinator.host_service import FindModelIds, HostService
+from host_native import DrainStates, HostProcess, ListModelIds, ReadState, ReadUntil, WaitForSocket
+from render_records import EncodeInput, InputAction, InputKind, RendererInput
 from test_secure_link import FreePort, MakeConfig, WaitUntil
 
 WAIT_S = 8.0
@@ -18,20 +18,8 @@ REPEAT_S = 0.05
 AGENT = FindProgram("astrea-device-agent", "ASTREA_DEVICE_AGENT")
 
 
-async def ReadState(reader: asyncio.StreamReader):
-    return DecodeState(await asyncio.wait_for(reader.readexactly(STATE_STRUCT.size), timeout=WAIT_S))
-
-
-async def ReadUntil(reader: asyncio.StreamReader, predicate, attempts: int = 800):
-    for _ in range(attempts):
-        state = await ReadState(reader)
-        if predicate(state):
-            return state
-    raise AssertionError("the expected state never arrived")
-
-
 class World:
-    """A host service, the C agent of the Pi with a FIFO instead of the driver, and a fake renderer on each side."""
+    """The host service, the C agent of the Pi with a FIFO instead of the driver, and a fake renderer on each side."""
 
     def __init__(self, pki, tmp_path: Path, models: dict[str, bytes]) -> None:
         self.config = MakeConfig(pki, FreePort(), devicePort=FreePort())
@@ -46,7 +34,7 @@ class World:
         self.piSocket = tmp_path / "pi.sock"
         self.device = tmp_path / "holo-input"
         os.mkfifo(self.device)
-        self.host = HostService(self.config, self.hostModels, self.hostSocket)
+        self.host = HostProcess(self.config, tmp_path, self.hostModels, self.hostSocket)
         self.agent: asyncio.subprocess.Process | None = None
 
     async def StartAgent(self) -> None:
@@ -59,18 +47,20 @@ class World:
             await asyncio.wait_for(self.agent.wait(), WAIT_S)
 
     async def __aenter__(self) -> "World":
-        await self.host.Start()
+        await WaitUntil(lambda: self.host.HasLine("astrea-host listening"), WAIT_S)
         await self.StartAgent()
-        await WaitUntil(lambda: self.host._Agents(), WAIT_S)
+        await WaitUntil(lambda: self.host.HasLine("agent connected pi"), WAIT_S)
         return self
 
     async def __aexit__(self, *exc) -> None:
         await self.StopAgent()
-        await self.host.Stop()
+        assert self.host.Stop() == 0, "a sanitizer build exits with a non-zero code on a memory error"
 
     async def Viewer(self, path: Path):
-        await WaitUntil(path.exists, WAIT_S)
-        return await asyncio.open_unix_connection(str(path))
+        return await WaitForSocket(path, WAIT_S)
+
+    async def LastState(self, reader):
+        return (await DrainStates(reader))[-1]
 
     async def OpenDevice(self) -> int:
         async def attempt():
@@ -101,20 +91,17 @@ def test_a_held_button_turns_both_viewers_to_the_same_yaw(pki, tmp_path):
             piReader, piWriter = await world.Viewer(world.piSocket)
             descriptor = await world.OpenDevice()
             await world.HoldButton(descriptor, ButtonCode.RIGHT, 0.4)
-            await WaitUntil(lambda: world.host.eventsReceived >= 3, WAIT_S)
-            await asyncio.sleep(0.8)
-            final = world.host.control.Snapshot()
-            hostState = await ReadUntil(hostReader, lambda state: abs(state.yaw - final.yaw) < 1e-3)
-            piState = await ReadUntil(piReader, lambda state: abs(state.yaw - final.yaw) < 1e-3)
+            await WaitUntil(lambda: world.host.HasLine("button from pi: right release"), WAIT_S)
+            hostState = await world.LastState(hostReader)
+            piState = await world.LastState(piReader)
             os.close(descriptor)
             hostWriter.close()
             piWriter.close()
-            return final, hostState, piState
+            return hostState, piState
 
-    final, hostState, piState = asyncio.run(scenario())
-    assert 20.0 < final.yaw < 120.0
+    hostState, piState = asyncio.run(scenario())
+    assert 20.0 < hostState.yaw < 120.0
     assert hostState.yaw == piState.yaw
-    assert abs(hostState.yaw - final.yaw) < 1e-3
 
 
 def test_keyboard_input_of_the_host_viewer_also_reaches_the_pi(pki, tmp_path):
@@ -140,12 +127,13 @@ def test_zoom_and_auto_rotation_buttons_change_the_shared_state(pki, tmp_path):
             zoomed = await ReadUntil(piReader, lambda state: state.zoom > 1.1)
             os.write(descriptor, EncodeHoloEvent(InputEvent(InputSource.JOYSTICK, ButtonCode.AUTOROTATE, EventValue.PRESS, 1)))
             os.write(descriptor, EncodeHoloEvent(InputEvent(InputSource.JOYSTICK, ButtonCode.AUTOROTATE, EventValue.RELEASE, 2)))
-            await WaitUntil(lambda: world.host.control.autoRotate, WAIT_S)
+            rotated = await ReadUntil(piReader, lambda state: state.yaw > 1.0)
             os.close(descriptor)
             piWriter.close()
-            return zoomed
+            return zoomed, rotated
 
-    assert asyncio.run(scenario()).zoom > 1.1
+    zoomed, rotated = asyncio.run(scenario())
+    assert zoomed.zoom > 1.1 and rotated.yaw > 1.0
 
 
 def test_models_are_pushed_to_the_pi_when_its_agent_connects(pki, tmp_path):
@@ -158,12 +146,23 @@ def test_models_are_pushed_to_the_pi_when_its_agent_connects(pki, tmp_path):
             await WaitUntil(lambda: {path.name for path in world.piModels.glob("*.glb")} == {"cup.glb", "bunny.glb"}, WAIT_S)
             state = await ReadUntil(piReader, lambda state: state.modelId == "bunny")
             piWriter.close()
-            return state, {path.name: path.read_bytes() for path in world.piModels.glob("*.glb")}, world.host.modelsPushed
+            return state, {path.name: path.read_bytes() for path in world.piModels.glob("*.glb")}, world.host.Count("pushed model")
 
     state, installed, pushed = asyncio.run(scenario())
     assert installed == {"cup.glb": cup, "bunny.glb": bunny}
     assert pushed == 2
     assert state.modelId == "bunny"
+
+
+def test_a_model_larger_than_one_chunk_and_an_empty_one_arrive_intact(pki, tmp_path):
+    large = os.urandom(2_500_000)
+
+    async def scenario():
+        async with World(pki, tmp_path, {"large": large, "empty": b""}) as world:
+            await WaitUntil(lambda: {path.name for path in world.piModels.glob("*.glb")} == {"large.glb", "empty.glb"}, WAIT_S)
+            return {path.name: path.read_bytes() for path in world.piModels.glob("*.glb")}
+
+    assert asyncio.run(scenario()) == {"large.glb": large, "empty.glb": b""}
 
 
 def test_next_model_changes_the_model_on_both_viewers(pki, tmp_path):
@@ -188,23 +187,24 @@ def test_losing_the_pi_while_a_button_is_held_stops_the_motion(pki, tmp_path):
     async def scenario():
         world = World(pki, tmp_path, {})
         async with world:
+            hostReader, hostWriter = await world.Viewer(world.hostSocket)
             descriptor = await world.OpenDevice()
             os.write(descriptor, EncodeHoloEvent(InputEvent(InputSource.JOYSTICK, ButtonCode.RIGHT, EventValue.PRESS, 1)))
-            await WaitUntil(lambda: world.host.eventsReceived == 1, WAIT_S)
+            await WaitUntil(lambda: world.host.HasLine("button from pi: right press"), WAIT_S)
             await world.StopAgent()
-            await WaitUntil(lambda: not world.host._Agents(), WAIT_S)
-            await asyncio.sleep(0.2)
-            frozen = world.host.control.Snapshot().yaw
-            await asyncio.sleep(0.2)
+            await WaitUntil(lambda: world.host.HasLine("agent lost pi"), WAIT_S)
+            await world.LastState(hostReader)
+            stillMoving = await DrainStates(hostReader)
             os.close(descriptor)
-            return frozen, world.host.control.Snapshot().yaw
+            hostWriter.close()
+            return stillMoving
 
-    frozen, later = asyncio.run(scenario())
-    assert later == frozen
+    assert asyncio.run(scenario()) == []
 
 
-def test_find_model_ids_lists_only_usable_glb_files(tmp_path):
-    for name in ["cup.glb", "b.glb", ".hidden.glb", "with space.glb", "notes.txt", "x" * 40 + ".glb"]:
+def test_find_model_ids_lists_only_usable_glb_files_in_file_name_order(tmp_path):
+    for name in ["cup.glb", "b.glb", "a.glb", "a-b.glb", ".hidden.glb", "with space.glb", "notes.txt", "x" * 40 + ".glb"]:
         (tmp_path / name).write_bytes(b"")
-    assert FindModelIds(tmp_path) == ("b", "cup")
-    assert FindModelIds(tmp_path / "missing") == ()
+    (tmp_path / "folder.glb").mkdir()
+    assert ListModelIds(tmp_path) == ["a-b", "a", "b", "cup"]
+    assert ListModelIds(tmp_path / "missing") == []

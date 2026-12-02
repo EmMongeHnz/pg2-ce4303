@@ -1,14 +1,21 @@
 import numpy as np
 
+from astrea_common.fusion import FusionSettings
 from astrea_common.rgbd_frame import Intrinsics
-from astrea_common.tsdf import GridSpec, MergeVolumes, TsdfVolume
-from sphere_scene import INTRINSICS, SMALL_GRID, AroundPoses, SphereDepthMm
+from astrea_common.tsdf import GridSpec, TsdfVolume
+from astrea_common.view_package import ViewPackage
+from sphere_scene import COLOR, INTRINSICS, SMALL_GRID, AroundPoses, IntegrateAsGiven, SphereViews, WeightedMerge
 
 CAMERA = Intrinsics(fx=200.0, fy=200.0, cx=80.0, cy=60.0, width=160, height=120)
 PLANE_GRID = GridSpec(originMm=(-20.0, -20.0, 285.0), voxelMm=1.0, shape=(40, 40, 30))
 TILT = np.radians(50.0)
 IDENTITY = np.eye(3)
 ORIGIN = np.zeros(3)
+
+
+def FrontalView(depthMm: np.ndarray, rgb: np.ndarray | None = None) -> ViewPackage:
+    colour = np.zeros((CAMERA.height, CAMERA.width, 3), np.uint8) if rgb is None else rgb
+    return ViewPackage(0, colour, (depthMm / 1000.0).astype(np.float32), CAMERA, IDENTITY, ORIGIN, 0.0, 0.0, 0.0)
 
 
 def TiltedPlaneDepthMm() -> np.ndarray:
@@ -26,8 +33,7 @@ def AnalyticTsdf(volume: TsdfVolume) -> np.ndarray:
 
 
 def SurfaceError(bilinear: bool) -> float:
-    volume = TsdfVolume(PLANE_GRID)
-    volume.Integrate(TiltedPlaneDepthMm(), CAMERA, IDENTITY, ORIGIN, bilinear=bilinear)
+    volume = IntegrateAsGiven([FrontalView(TiltedPlaneDepthMm())], PLANE_GRID, FusionSettings(weights=False, bilinear=bilinear, preprocess=False))
     expected = AnalyticTsdf(volume)
     nearSurface = (volume.weight > 0) & (np.abs(expected) < 0.5)
     assert nearSurface.sum() > 500
@@ -41,9 +47,9 @@ def test_bilinear_sampling_follows_a_tilted_surface_better_than_nearest_pixel():
 def test_bilinear_sampling_does_not_bridge_a_depth_jump():
     depth = np.full((CAMERA.height, CAMERA.width), 300.0, dtype=np.float32)
     depth[:, CAMERA.width // 2 :] = 360.0
-    smooth, nearest = TsdfVolume(PLANE_GRID), TsdfVolume(PLANE_GRID)
-    smooth.Integrate(depth, CAMERA, IDENTITY, ORIGIN, bilinear=True)
-    nearest.Integrate(depth, CAMERA, IDENTITY, ORIGIN, bilinear=False)
+    view = FrontalView(depth)
+    smooth = IntegrateAsGiven([view], PLANE_GRID, FusionSettings(weights=False, bilinear=True, preprocess=False))
+    nearest = IntegrateAsGiven([view], PLANE_GRID, FusionSettings(weights=False, bilinear=False, preprocess=False))
     assert np.allclose(smooth.tsdf, nearest.tsdf, atol=1e-6)
     assert np.array_equal(smooth.weight, nearest.weight)
 
@@ -53,43 +59,23 @@ def GradientRgb(shift: int) -> np.ndarray:
     return np.stack([(u * 255 // INTRINSICS.width + shift) % 256, v * 255 // INTRINSICS.height, np.full(u.shape, 90 + shift)], axis=-1).astype(np.uint8)
 
 
-def WeightMap(depthMm: np.ndarray, seed: int) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    return np.where(depthMm > 0, rng.uniform(0.2, 3.0, depthMm.shape), 0.0).astype(np.float32)
-
-
-def FuseWeighted(indexedPoses) -> TsdfVolume:
-    volume = TsdfVolume(SMALL_GRID)
-    for index, (rotation, translation) in indexedPoses:
-        depth = SphereDepthMm(rotation, translation)
-        volume.Integrate(depth, INTRINSICS, rotation, translation, GradientRgb(index), weights=WeightMap(depth, index))
-    return volume
+WEIGHTED = FusionSettings(weights=True, preprocess=False)
 
 
 def test_weighted_volumes_with_varying_colour_merge_exactly():
-    indexed = list(enumerate(AroundPoses()))
-    single = FuseWeighted(indexed)
-    merged = MergeVolumes(FuseWeighted(indexed[::2]), FuseWeighted(indexed[1::2]))
+    views = SphereViews(AroundPoses(), rgb=GradientRgb)
+    single = IntegrateAsGiven(views, SMALL_GRID, WEIGHTED)
+    merged = WeightedMerge(IntegrateAsGiven(views[::2], SMALL_GRID, WEIGHTED), IntegrateAsGiven(views[1::2], SMALL_GRID, WEIGHTED))
+    assert len(np.unique(single.weight[single.weight > 0])) > 10, "the weights must vary for this test to mean anything"
     assert np.allclose(merged.weight, single.weight, rtol=1e-5)
     assert np.abs(merged.tsdf - single.tsdf).max() < 1e-4
     assert np.abs(merged.color - single.color).max() < 1e-2
 
 
-def test_zero_weight_pixels_do_not_contribute():
-    rotation, translation = AroundPoses()[0]
-    depth = SphereDepthMm(rotation, translation)
-    volume = TsdfVolume(SMALL_GRID)
-    volume.Integrate(depth, INTRINSICS, rotation, translation, weights=np.zeros_like(depth))
-    assert not volume.weight.any()
-
-
 def test_colour_keeps_tracking_the_mean_after_many_observations():
-    rotation, translation = AroundPoses()[0]
-    depth = SphereDepthMm(rotation, translation)
-    volume = TsdfVolume(SMALL_GRID)
-    for index in range(100):
-        shade = 0 if index < 50 else 100
-        volume.Integrate(depth, INTRINSICS, rotation, translation, np.full((INTRINSICS.height, INTRINSICS.width, 3), shade, np.uint8))
+    pose = AroundPoses()[0]
+    views = SphereViews([pose] * 100, rgb=lambda index: np.full((INTRINSICS.height, INTRINSICS.width, 3), 0 if index < 50 else 100, np.uint8))
+    volume = IntegrateAsGiven(views, SMALL_GRID)
     surface = (volume.weight > 0) & (np.abs(volume.tsdf) < 0.5)
     assert surface.sum() > 50
     assert np.allclose(volume.color[surface], 50.0, atol=1e-3)

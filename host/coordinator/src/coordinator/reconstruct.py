@@ -24,11 +24,11 @@ from typing import Callable, Iterable
 
 import numpy as np
 
-from astrea_common.fusion import DEFAULT_TRUNCATION_MM, FuseViews, FusionSettings, KeptPercent
+from astrea_common.fusion import DEFAULT_TRUNCATION_MM, CleanedDepthsMm, FuseViews, FusionError, FusionSettings
 from astrea_common.tsdf import BYTES_PER_VOXEL, GridSpec, TsdfVolume
 from astrea_common.view_package import ListViewPaths, ReadView, ViewPackage, WithPose
 from astrea_common.mesh import TriangleMesh
-from astrea_common.view_preprocess import PlatePoints, PreprocessParams, PreprocessView
+from astrea_common.view_preprocess import PlatePoints, PreprocessParams
 from coordinator.meshing import ComponentCount, ExtractMesh, LargestComponent
 from coordinator.pose_refinement import FitTurntable, RefineAzimuthWithIcp, RefineWithIcp
 from coordinator.postprocess import LOD_HIGH_TRIANGLES, LOD_LOW_TRIANGLES, TAUBIN_ITERATIONS, BuildLods
@@ -43,6 +43,7 @@ BYTES_PER_GIB = 1024**3
 REFINE_MODES = ("none", "turntable", "azimuth", "icp")
 REGISTRATION_VOXEL_MM = 1.3
 REFINED_POSES_NAME = "refined-poses.json"
+BOUNDS_CHUNK_VIEWS = 16
 
 
 @dataclass(frozen=True)
@@ -98,14 +99,27 @@ def IterateViews(viewPaths: list[Path]):
         yield ReadView(path)
 
 
+def Chunks(items: Iterable[ViewPackage], size: int) -> Iterable[list[ViewPackage]]:
+    """Groups of at most `size` items, so a whole scan is never held in memory just to be measured."""
+    chunk: list[ViewPackage] = []
+    for item in items:
+        chunk.append(item)
+        if len(chunk) == size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk
+
+
 def MeasureObjectBounds(views, params: PreprocessParams) -> tuple[np.ndarray, np.ndarray]:
     """Bounding box (plate frame, mm) of the points that survive preprocessing in any view."""
     lows, highs = [], []
-    for view in views:
-        points = PlatePoints(view, PreprocessView(view, params))
-        if len(points):
-            lows.append(points.min(axis=0))
-            highs.append(points.max(axis=0))
+    for chunk in Chunks(views, BOUNDS_CHUNK_VIEWS):
+        for view, cleaned in zip(chunk, CleanedDepthsMm(chunk, params)):
+            points = PlatePoints(view, cleaned)
+            if len(points):
+                lows.append(points.min(axis=0))
+                highs.append(points.max(axis=0))
     if not lows:
         raise ValueError("no surface points remain after preprocessing; check the depth range and crop parameters")
     return np.min(lows, axis=0), np.max(highs, axis=0)
@@ -304,7 +318,7 @@ def Main() -> None:
     outDir = args.out or args.sessions[0] / "model"
     try:
         report = Reconstruct(args.sessions, outDir, ParamsFromArgs(args), settings=SettingsFromArgs(args))
-    except ValueError as error:
+    except (ValueError, FusionError) as error:
         sys.exit(f"reconstruction failed: {error}")
     PrintReport(report, outDir)
     sys.exit(0 if report.passesGate else 1)

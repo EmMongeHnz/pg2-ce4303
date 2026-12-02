@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator.host_service import FindModelIds
+from host_native import ListModelIds
 
 REPO = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
@@ -34,7 +34,7 @@ def test_capture_needs_a_name_and_starts_the_capture():
 def test_worker_needs_a_name_and_the_pi_offers_chacha_first():
     assert "NAME is required" in DryRun("worker", check=False).stderr
     host = DryRun("worker", "NAME=host").stdout
-    assert "--name host" in host and "--prefer-chacha20" not in host and "--verbose" in host
+    assert "worker/build/astrea-worker --config config.toml --name host --verbose" in host and "--prefer-chacha20" not in host
     assert "--name pi" in DryRun("worker", "NAME=pi").stdout and "--prefer-chacha20" in DryRun("worker", "NAME=pi").stdout
     assert "--prefer-chacha20" in DryRun("worker", "NAME=worker-b", "CHACHA=1").stdout
     assert "--max-grid-mib 512" in DryRun("worker", "NAME=pi", "MAX_GRID_MIB=512").stdout
@@ -66,7 +66,7 @@ def test_the_host_service_copies_the_model_first_only_when_a_scan_is_given():
 def test_both_viewers_start_on_the_first_model_like_the_host_service(tmp_path):
     for name in ["b.glb", "a.glb", "a-b.glb", "notes.txt"]:
         (tmp_path / name).write_bytes(b"")
-    first = f"{tmp_path}/{FindModelIds(tmp_path)[0]}.glb"
+    first = f"{tmp_path}/{ListModelIds(tmp_path)[0]}.glb"
     viewer = DryRun("viewer", f"MODELS_DIR={tmp_path}").stdout
     hologram = DryRun("hologram", f"MODELS_DIR={tmp_path}").stdout
     assert f"--mode viewer --up-axis z --model {first} --control-socket /tmp/astrea-viewer.sock --models-dir {tmp_path}" in viewer

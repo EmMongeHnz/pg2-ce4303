@@ -59,6 +59,18 @@ void MpMapHeader(MpWriter *writer, uint32_t count) {
     }
 }
 
+void MpArrayHeader(MpWriter *writer, uint32_t count) {
+    if (count < 16) {
+        PutByte(writer, (unsigned char)(0x90 | count));
+    } else if (count < 65536) {
+        PutByte(writer, 0xdc);
+        PutBigEndian(writer, count, 2);
+    } else {
+        PutByte(writer, 0xdd);
+        PutBigEndian(writer, count, 4);
+    }
+}
+
 void MpStrN(MpWriter *writer, const char *text, size_t length) {
     if (length < 32) {
         PutByte(writer, (unsigned char)(0xa0 | length));
@@ -139,6 +151,10 @@ void MpBin(MpWriter *writer, const void *data, size_t length) {
         PutByte(writer, 0xc6);
         PutBigEndian(writer, length, 4);
     }
+    PutBytes(writer, data, length);
+}
+
+void MpRaw(MpWriter *writer, const void *data, size_t length) {
     PutBytes(writer, data, length);
 }
 
@@ -336,5 +352,81 @@ bool MpGetBin(const unsigned char *payload, size_t size, const char *key, const 
     if (!MpFindKey(payload, size, key, &value) || value.type != MP_BIN) return false;
     *data = value.bytes;
     *length = value.length;
+    return true;
+}
+
+bool MpFindSpan(const unsigned char *payload, size_t size, const char *key, const unsigned char **span, size_t *spanLength) {
+    MpReader reader = {payload, payload + size};
+    MpValue header;
+    if (!MpReadValue(&reader, &header) || header.type != MP_MAP) return false;
+    size_t keyLength = strlen(key);
+    for (size_t i = 0; i < header.length; i++) {
+        MpValue name;
+        if (!MpReadValue(&reader, &name) || name.type != MP_STR) return false;
+        const unsigned char *start = reader.cursor;
+        if (!MpSkip(&reader, 1)) return false;
+        if (name.length == keyLength && memcmp(name.bytes, key, keyLength) == 0) {
+            *span = start;
+            *spanLength = (size_t)(reader.cursor - start);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MpNumber(const MpValue *value, double *out) {
+    if (value->type == MP_FLOAT) *out = value->real;
+    else if (value->type == MP_INT) *out = (double)value->integer;
+    else if (value->type == MP_UINT) *out = (double)value->unsignedInteger;
+    else return false;
+    return true;
+}
+
+bool MpGetNumber(const unsigned char *payload, size_t size, const char *key, double *out) {
+    return MpGetDouble(payload, size, key, out);
+}
+
+bool MpOpenArray(const unsigned char *payload, size_t size, const char *key, MpReader *reader, size_t *count) {
+    const unsigned char *span;
+    size_t spanLength;
+    if (!MpFindSpan(payload, size, key, &span, &spanLength)) return false;
+    reader->cursor = span;
+    reader->end = span + spanLength;
+    MpValue header;
+    if (!MpReadValue(reader, &header) || header.type != MP_ARRAY) return false;
+    *count = header.length;
+    return true;
+}
+
+bool MpNextSpan(MpReader *reader, const unsigned char **span, size_t *spanLength) {
+    const unsigned char *start = reader->cursor;
+    if (!MpSkip(reader, 1)) return false;
+    *span = start;
+    *spanLength = (size_t)(reader->cursor - start);
+    return true;
+}
+
+bool MpGetNumberArray(const unsigned char *payload, size_t size, const char *key, double *out, size_t count) {
+    MpReader reader;
+    size_t length;
+    if (!MpOpenArray(payload, size, key, &reader, &length) || length != count) return false;
+    for (size_t i = 0; i < count; i++) {
+        MpValue item;
+        if (!MpReadValue(&reader, &item) || !MpNumber(&item, &out[i])) return false;
+    }
+    return true;
+}
+
+bool MpGetIntArray(const unsigned char *payload, size_t size, const char *key, int64_t *out, size_t count) {
+    MpReader reader;
+    size_t length;
+    if (!MpOpenArray(payload, size, key, &reader, &length) || length != count) return false;
+    for (size_t i = 0; i < count; i++) {
+        MpValue item;
+        if (!MpReadValue(&reader, &item)) return false;
+        if (item.type == MP_INT) out[i] = item.integer;
+        else if (item.type == MP_UINT && item.unsignedInteger <= INT64_MAX) out[i] = (int64_t)item.unsignedInteger;
+        else return false;
+    }
     return true;
 }

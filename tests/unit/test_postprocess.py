@@ -17,16 +17,12 @@ from coordinator.postprocess import (  # noqa: E402
     SampleVertexColors,
     TaubinSmooth,
 )
-from sphere_scene import COLOR, INTRINSICS, SMALL_GRID, SPHERE_RADIUS_MM, AroundPoses, SphereDepthMm, UvSphereMesh  # noqa: E402
+from sphere_scene import COLOR, SMALL_GRID, SPHERE_RADIUS_MM, AroundPoses, IntegrateAsGiven, SphereViews, UvSphereMesh  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def sphereVolume():
-    volume = TsdfVolume(SMALL_GRID)
-    rgb = np.full((INTRINSICS.height, INTRINSICS.width, 3), COLOR, dtype=np.uint8)
-    for rotation, translation in AroundPoses():
-        volume.Integrate(SphereDepthMm(rotation, translation), INTRINSICS, rotation, translation, rgb)
-    return volume
+    return IntegrateAsGiven(SphereViews(AroundPoses()), SMALL_GRID)
 
 
 def test_remove_degenerate_welds_duplicates_and_drops_bad_faces():

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -106,3 +107,24 @@ def WithPose(view: ViewPackage, rotation: np.ndarray, translationMm: np.ndarray)
         azimuthDeg=math.degrees(math.atan2(y, x)) % 360.0,
         elevationDeg=math.degrees(math.atan2(z, math.hypot(x, y))),
     )
+
+
+RAW_VIEW_MAGIC = b"AVW1"
+RAW_VIEW_SUFFIX = ".avw"
+
+
+def WriteRawView(path: str | Path, view: ViewPackage) -> Path:
+    """The view as read by the C fusion programs (layout documented in fusion/src/view-io.c)."""
+    k = view.intrinsics
+    depth = np.ascontiguousarray(view.depthM, dtype="<f4")
+    rgb = np.ascontiguousarray(view.rgb, dtype=np.uint8)
+    height, width = depth.shape
+    with open(path, "wb") as file:
+        file.write(RAW_VIEW_MAGIC)
+        file.write(struct.pack("<5I", view.index, width, height, k.width, k.height))
+        file.write(struct.pack("<4d", k.fx, k.fy, k.cx, k.cy))
+        file.write(np.ascontiguousarray(view.rotation, dtype="<f8").tobytes())
+        file.write(np.ascontiguousarray(view.translationMm, dtype="<f8").tobytes())
+        file.write(rgb.tobytes())
+        file.write(depth.tobytes())
+    return Path(path)

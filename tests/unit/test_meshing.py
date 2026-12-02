@@ -8,18 +8,14 @@ pytest.importorskip("scipy")
 from astrea_common.mesh import TriangleMesh  # noqa: E402
 from astrea_common.tsdf import TsdfVolume  # noqa: E402
 from coordinator.meshing import ComponentCount, ExtractMesh, LargestComponent  # noqa: E402
-from sphere_scene import COLOR, INTRINSICS, SMALL_GRID, AroundPoses, SphereDepthMm  # noqa: E402
+from sphere_scene import SMALL_GRID, AroundPoses, IntegrateAsGiven, SphereViews  # noqa: E402
 
 RADIUS = 30.0
 
 
 @pytest.fixture(scope="module")
 def fullVolume():
-    volume = TsdfVolume(SMALL_GRID)
-    rgb = np.full((INTRINSICS.height, INTRINSICS.width, 3), COLOR, dtype=np.uint8)
-    for rotation, translation in AroundPoses():
-        volume.Integrate(SphereDepthMm(rotation, translation), INTRINSICS, rotation, translation, rgb)
-    return volume
+    return IntegrateAsGiven(SphereViews(AroundPoses()), SMALL_GRID)
 
 
 def test_sphere_is_reconstructed_as_one_clean_shell(fullVolume):

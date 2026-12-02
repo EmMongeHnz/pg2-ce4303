@@ -23,12 +23,13 @@ from typing import Callable
 import numpy as np
 from scipy.spatial import cKDTree
 
+from astrea_common.fusion import CleanedDepthsMm
 from astrea_common.glb import VertexNormals
 from astrea_common.mesh import TriangleMesh
 from astrea_common.point_cloud import BackProject
 from astrea_common.rotations import MeanRotation, RotationAboutAxis, RotationAngleRad, RotationFromVector
 from astrea_common.view_package import ViewPackage, WithPose
-from astrea_common.view_preprocess import PreprocessParams, PreprocessView
+from astrea_common.view_preprocess import PreprocessParams
 
 MIN_TURNTABLE_VIEWS = 6
 MIN_TURNTABLE_SPAN_DEG = 90.0
@@ -206,7 +207,8 @@ def RunIcpRounds(
     align: Callable[[int, np.ndarray, Pose, tuple], Pose],
 ) -> tuple[list[ViewPackage], list[dict]]:
     """Rounds of: fuse all views into a surface, then align each view to it. Returns the views and one summary per round."""
-    cameraPoints = [SubsamplePoints(BackProject(PreprocessView(view, params), view.intrinsics)[0], settings.maxPointsPerView) for view in views]
+    cleanedDepths = CleanedDepthsMm(views, params)
+    cameraPoints = [SubsamplePoints(BackProject(cleaned, view.intrinsics)[0], settings.maxPointsPerView) for view, cleaned in zip(views, cleanedDepths)]
     current = list(views)
     summaries = []
     for roundIndex in range(settings.rounds):

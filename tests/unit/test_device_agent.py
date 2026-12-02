@@ -14,7 +14,7 @@ from astrea_common.holo_event import ButtonCode, EncodeHoloEvent, EventValue
 from astrea_common.link import HubServer
 from astrea_common.messages import CameraState, Compression, InputEvent, InputSource, ModelPush, Role, SplitModel
 from astrea_common.net_daemon import FindProgram
-from astrea_common.render_link import STATE_STRUCT, DecodeState
+from render_records import STATE_STRUCT, DecodeState
 from test_secure_link import FreePort, MakeConfig, WaitUntil
 
 WAIT_S = 8.0
