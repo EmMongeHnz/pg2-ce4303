@@ -1,4 +1,7 @@
-"""Python side of `renderer/src/control-protocol.h`: the fixed binary records of the renderer's Unix socket.
+"""Test-side encoder and decoder of `renderer/src/control-protocol.h`: the fixed binary records of the renderer's Unix socket.
+
+The tests play the renderer (or read what the C programs send it) with these; the production code that speaks the
+same records is C (`astrea-host`, `astrea-device-agent`, `renderer/src/control-link.c`).
 
 Both ends run on the same machine, so the records use the native byte order (little-endian on the Pi 3 and on x86).
 """

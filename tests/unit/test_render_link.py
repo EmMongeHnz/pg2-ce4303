@@ -1,4 +1,4 @@
-"""control-protocol.h and astrea_common.render_link describe the same records; the C link talks to Python."""
+"""control-protocol.h and render_records.py describe the same records; the C link talks to Python."""
 
 import re
 import shutil
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from astrea_common.messages import CameraState
-from astrea_common.render_link import (
+from render_records import (
     INPUT_STRUCT,
     MODEL_ID_BYTES,
     STATE_STRUCT,

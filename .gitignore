@@ -55,3 +55,4 @@ fusion/build-san/
 worker/build-san/
 jobs/build-san/
 host/dispatcher/build-san/
+host/service/build-san/

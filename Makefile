@@ -21,6 +21,7 @@ RENDERER_BIN ?= renderer/build/renderer
 WORKER_BIN ?= worker/build/astrea-worker
 DISPATCH_BIN ?= host/dispatcher/build/astrea-dispatch
 FUSE_BIN ?= fusion/build/astrea-fuse
+HOST_BIN ?= host/service/build/astrea-host
 
 SCAN ?=
 NAME ?=
@@ -64,6 +65,7 @@ build: ## Build the C parts: libholo, the secure network, the fusion core, the w
 	$(MAKE) -C fusion
 	$(MAKE) -C worker
 	$(MAKE) -C host/dispatcher
+	$(MAKE) -C host/service
 
 renderer: ## Build the renderer (RENDERER_PLATFORM=DRM on the Pi)
 	cmake -S renderer -B renderer/build -DCMAKE_BUILD_TYPE=Release $(if $(RENDERER_PLATFORM),-DRENDERER_PLATFORM=$(RENDERER_PLATFORM))
@@ -113,8 +115,8 @@ models: ## Host: put the low-detail model of SCAN in the models folder
 	mkdir -p $(MODELS_DIR)
 	cp $(SCANS_DIR)/$(SCAN)/model/lod-low.glb $(MODELS_DIR)/$(SCAN).glb
 
-host-service: $(if $(SCAN),models) ## Host: camera state service; pushes the models to the Pi (SCAN adds that scan first)
-	uv run astrea-host --config $(CONFIG) --models-dir $(MODELS_DIR) --renderer-socket $(VIEWER_SOCKET) --verbose
+host-service: $(if $(SCAN),models) $(HOST_BIN) ## Host: camera state service; pushes the models to the Pi (SCAN adds that scan first)
+	$(HOST_BIN) --config $(CONFIG) --models-dir $(MODELS_DIR) --renderer-socket $(VIEWER_SOCKET) --verbose
 
 viewer: $(RENDERER_BIN) ## Host: viewer window driven by the service (MODEL, default the first model)
 	@test -n "$(if $(MODEL),$(MODEL),$(FIRST_MODEL))" || { echo "there are no models in $(MODELS_DIR); run: make models SCAN=name"; exit 1; }
@@ -139,6 +141,9 @@ $(DISPATCH_BIN):
 $(FUSE_BIN):
 	$(MAKE) -C fusion
 
+$(HOST_BIN):
+	$(MAKE) -C host/service
+
 monitor: ## System monitor of this node (htop)
 	htop
 
@@ -151,7 +156,8 @@ test-san: ## Build the C parts with the memory sanitizers and run the tests agai
 	$(MAKE) -C fusion SAN=1
 	$(MAKE) -C worker SAN=1
 	$(MAKE) -C host/dispatcher SAN=1
-	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent ASTREA_FUSE=$(CURDIR)/fusion/build-san/astrea-fuse ASTREA_WORKER=$(CURDIR)/worker/build-san/astrea-worker ASTREA_DISPATCH=$(CURDIR)/host/dispatcher/build-san/astrea-dispatch uv run pytest -q
+	$(MAKE) -C host/service SAN=1
+	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent ASTREA_FUSE=$(CURDIR)/fusion/build-san/astrea-fuse ASTREA_WORKER=$(CURDIR)/worker/build-san/astrea-worker ASTREA_DISPATCH=$(CURDIR)/host/dispatcher/build-san/astrea-dispatch ASTREA_HOST=$(CURDIR)/host/service/build-san/astrea-host ASTREA_CAMERA_REPLAY=$(CURDIR)/host/service/build-san/camera-replay uv run pytest -q
 
 clean: ## Remove the C build directories
 	$(MAKE) -C libholo clean
@@ -160,3 +166,4 @@ clean: ## Remove the C build directories
 	$(MAKE) -C worker clean
 	$(MAKE) -C jobs clean
 	$(MAKE) -C host/dispatcher clean
+	$(MAKE) -C host/service clean

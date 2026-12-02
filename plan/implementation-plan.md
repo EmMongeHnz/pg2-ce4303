@@ -130,7 +130,7 @@ Devuelve solo los bloques con peso > 0, comprimidos con zstd.
   - Emite `CameraState{yaw, pitch, zoom, modelId}` cuando cambia, a ≤60 Hz. `pitch` viaja siempre con el valor fijo.
   - Teclado: A/D giran, W/S hacen zoom, `R` activa o desactiva la autorrotación y `N` pasa al siguiente modelo. El arrastre del mouse solo gira en horizontal (sin rueda). No hay reset.
 - **Socket Unix local** entre el proceso Python y el renderer (`--control-socket`). No necesita cifrado porque no pasa por la red.
-  - Son registros binarios de tamaño fijo (`ControlState` de 44 bytes hacia el renderer y `ControlInput` de 8 bytes hacia Python), definidos en `renderer/src/control-protocol.h` y espejados en `astrea_common.render_link`. Se descartó msgpack para no depender de una librería en C.
+  - Son registros binarios de tamaño fijo (`ControlState` de 44 bytes hacia el renderer y `ControlInput` de 8 bytes hacia `astrea-host`), definidos en `renderer/src/control-protocol.h` (los tests los espejan en `tests/unit/render_records.py`). Se descartó msgpack para no depender de una librería en C.
   - Conectado al socket, el renderer no gira ni mueve la cámara por su cuenta: reporta teclado y mouse y dibuja el estado recibido. El de la Pi (`hologram`) no reporta entradas.
   - `modelId` se resuelve como `<--models-dir>/<modelId>.glb`; el modelo inicial de `--model` se recarga desde su propia ruta, para que el ciclo con `N` vuelva al primero.
   - Sin socket (modo independiente) usa las mismas teclas y puede alternar su autorrotación con `R`.
@@ -247,7 +247,8 @@ astrea-view/
   driver/holo-io/          # holo-core.c, holo-buttons.c, holo-io.h, holo-event.h, holo-ioctl.h, zx-gesture.c*, turntable.c*, holo-io-overlay.dts, 99-holo-io.rules, Makefile
   device-agent/            # /dev/holo-input reader, mTLS client, renderer socket, model installer
   host/capture-service/    # record3d / .r3d ingestion, ArUco tracking, keyframe selection
-  host/coordinator/        # Python: scan preparation, call to astrea-fuse / astrea-dispatch, meshing, LOD export, camera state (camera_control)
+  host/coordinator/        # Python: scan preparation, call to astrea-fuse / astrea-dispatch, meshing, LOD export
+  host/service/            # astrea-host, the C host service: camera state (camera-control.c), viewer socket (viewer-link.c), device hub and MODEL_PUSH
   fusion/                  # C fusion core: preprocessing, per-pixel weights, TSDF integration and block merge (libastrea-fusion.a, astrea-fuse)
   worker/                  # astrea-worker, the C node that fuses the views it is assigned (links net/, fusion/ and jobs/)
   jobs/                    # C job codec (JOB_ASSIGN / JOB_RESULT <-> fusion objects), shared by the worker and the dispatcher (libastrea-jobs.a)

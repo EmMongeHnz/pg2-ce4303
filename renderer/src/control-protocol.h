@@ -1,6 +1,6 @@
 /*
  * Records exchanged with the local Python process over the renderer's Unix socket. They use the native byte
- * order because both ends run on the same machine. astrea_common.render_link mirrors this file and
+ * order because both ends run on the same machine. tests/unit/render_records.py mirrors this file and
  * tests/unit/test_render_link.py keeps both equal.
  */
 #ifndef RENDERER_CONTROL_PROTOCOL_H

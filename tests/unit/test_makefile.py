@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator.host_service import FindModelIds
+from host_native import ListModelIds
 
 REPO = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
@@ -66,7 +66,7 @@ def test_the_host_service_copies_the_model_first_only_when_a_scan_is_given():
 def test_both_viewers_start_on_the_first_model_like_the_host_service(tmp_path):
     for name in ["b.glb", "a.glb", "a-b.glb", "notes.txt"]:
         (tmp_path / name).write_bytes(b"")
-    first = f"{tmp_path}/{FindModelIds(tmp_path)[0]}.glb"
+    first = f"{tmp_path}/{ListModelIds(tmp_path)[0]}.glb"
     viewer = DryRun("viewer", f"MODELS_DIR={tmp_path}").stdout
     hologram = DryRun("hologram", f"MODELS_DIR={tmp_path}").stdout
     assert f"--mode viewer --up-axis z --model {first} --control-socket /tmp/astrea-viewer.sock --models-dir {tmp_path}" in viewer
