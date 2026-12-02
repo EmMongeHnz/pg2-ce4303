@@ -56,11 +56,12 @@ help: ## List the targets
 	@echo "Common variables: SCAN NAME CONFIG [config.toml] MODELS_DIR [out/models] WORKERS [2] REFINE [azimuth] VOXEL_MM"
 	@echo "                  JOB_TIMEOUT WAIT OUT MAX_GRID_MIB CHACHA MODEL RENDERER_PLATFORM [DRM on the Pi]"
 
-build: ## Build the C parts: libholo, the secure network, the fusion core and the worker (every machine)
+build: ## Build the C parts: libholo, the secure network, the fusion core, the worker and the dispatcher (every machine)
 	$(MAKE) -C libholo
 	$(MAKE) -C net
 	$(MAKE) -C fusion
 	$(MAKE) -C worker
+	$(MAKE) -C host/dispatcher
 
 renderer: ## Build the renderer (RENDERER_PLATFORM=DRM on the Pi)
 	cmake -S renderer -B renderer/build -DCMAKE_BUILD_TYPE=Release $(if $(RENDERER_PLATFORM),-DRENDERER_PLATFORM=$(RENDERER_PLATFORM))
@@ -141,10 +142,13 @@ test-san: ## Build the C parts with the memory sanitizers and run the tests agai
 	$(MAKE) -C net SAN=1
 	$(MAKE) -C fusion SAN=1
 	$(MAKE) -C worker SAN=1
-	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent ASTREA_FUSE=$(CURDIR)/fusion/build-san/astrea-fuse ASTREA_WORKER=$(CURDIR)/worker/build-san/astrea-worker uv run pytest -q
+	$(MAKE) -C host/dispatcher SAN=1
+	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent ASTREA_FUSE=$(CURDIR)/fusion/build-san/astrea-fuse ASTREA_WORKER=$(CURDIR)/worker/build-san/astrea-worker ASTREA_DISPATCH=$(CURDIR)/host/dispatcher/build-san/astrea-dispatch uv run pytest -q
 
 clean: ## Remove the C build directories
 	$(MAKE) -C libholo clean
 	$(MAKE) -C net clean
 	$(MAKE) -C fusion clean
 	$(MAKE) -C worker clean
+	$(MAKE) -C jobs clean
+	$(MAKE) -C host/dispatcher clean

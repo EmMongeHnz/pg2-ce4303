@@ -6,12 +6,12 @@ import dataclasses
 import pytest
 
 from astrea_common.fusion import FusionSettings
-from astrea_common.job_codec import BuildAssignParts
+from job_parts import BuildAssignParts
 from astrea_common.link import HubServer
 from astrea_common.messages import ArrayBlob, JobResult, JobStatus, Role
 from astrea_common.view_preprocess import PreprocessParams
 from sphere_scene import SMALL_GRID
-from test_distributed_equivalence import Views
+from sphere_scene import Views
 from test_distributed_reconstruction import CONNECT_S, NODES
 from test_secure_link import FreePort, MakeConfig, WaitUntil
 from worker_native import WorkerProcess

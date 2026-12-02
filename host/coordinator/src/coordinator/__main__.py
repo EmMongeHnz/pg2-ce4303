@@ -1,7 +1,7 @@
 """Distributed reconstruction: `astrea-coordinator reconstruct <sessions>` fuses the views on the connected workers.
 
-Start the hub with this command, then launch `worker/build/astrea-worker --name <node>` (`make worker NAME=<node>`) on each worker machine (they
-wait for the hub and reconnect on their own). The output is the same as `astrea-reconstruct`: lod-{full,high,low}.glb
+Start the hub with this command (it runs the C program `astrea-dispatch`), then launch `worker/build/astrea-worker --name <node>`
+(`make worker NAME=<node>`) on each worker machine (they wait for the hub and reconnect on their own). The output is the same as `astrea-reconstruct`: lod-{full,high,low}.glb
 and report.json.
 
     uv run astrea-coordinator reconstruct out/scans/cup --min-workers 3 --config config.toml
@@ -10,13 +10,12 @@ and report.json.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import sys
 from pathlib import Path
 
 from astrea_common.config import ConfigError, LoadConfig
-from coordinator.distributed import DEFAULT_JOB_TIMEOUT_S, Coordinator, DistributedError, DistributedResult
+from coordinator.distributed import DEFAULT_JOB_TIMEOUT_S, DEFAULT_WAIT_S, DistributedError, DistributedResult, FuseDistributed
 from coordinator.reconstruct import (
     AddPipelineArguments,
     ExportReconstruction,
@@ -25,8 +24,6 @@ from coordinator.reconstruct import (
     PrintReport,
     SettingsFromArgs,
 )
-
-DEFAULT_WAIT_S = 120.0
 
 
 def BuildParser() -> argparse.ArgumentParser:
@@ -52,7 +49,7 @@ def PrintWorkers(result: DistributedResult) -> None:
     print(f"  merge {result.mergeSeconds:.1f} s, total {result.wallSeconds:.1f} s")
 
 
-async def RunReconstruction(args: argparse.Namespace) -> int:
+def RunReconstruction(args: argparse.Namespace) -> int:
     config = LoadConfig(args.config)
     params, settings = ParamsFromArgs(args), SettingsFromArgs(args)
     outDir = args.out or args.sessions[0] / "model"
@@ -61,15 +58,9 @@ async def RunReconstruction(args: argparse.Namespace) -> int:
     views = list(scan.viewSource())
     shape = scan.grid.shape
     print(f"{len(views)} views, grid {shape[0]}x{shape[1]}x{shape[2]} at {scan.grid.voxelMm:.2f} mm", flush=True)
-    coordinator = Coordinator(config)
-    await coordinator.Start()
-    try:
-        print(f"hub listening on {config.hub.bindAddress}:{config.hub.port}; waiting for {args.min_workers} worker(s)...", flush=True)
-        workers = await coordinator.WaitForWorkers(args.min_workers, args.wait)
-        print(f"fusing on {', '.join(workers)}", flush=True)
-        result = await coordinator.Fuse(views, scan.grid, params, settings.Fusion(), workers, args.job_timeout)
-    finally:
-        await coordinator.Stop()
+    result = FuseDistributed(
+        config, views, scan.grid, params, settings.Fusion(), minWorkers=args.min_workers, waitS=args.wait, jobTimeoutS=args.job_timeout, verbose=args.verbose, onLine=lambda line: print(line, flush=True)
+    )
     PrintWorkers(result)
     report = ExportReconstruction(result.volume, result.keptPercent, scan, params, settings, result.wallSeconds, outDir)
     PrintReport(report, outDir)
@@ -80,7 +71,7 @@ def Main(argv: list[str] | None = None) -> int:
     args = BuildParser().parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(asctime)s %(name)s %(message)s")
     try:
-        return asyncio.run(RunReconstruction(args))
+        return RunReconstruction(args)
     except (ConfigError, DistributedError, ValueError, OSError) as error:
         print(f"astrea-coordinator: {error}", file=sys.stderr)
         return 2

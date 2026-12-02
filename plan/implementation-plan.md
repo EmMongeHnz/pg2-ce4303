@@ -247,9 +247,11 @@ astrea-view/
   driver/holo-io/          # holo-core.c, holo-buttons.c, holo-io.h, holo-event.h, holo-ioctl.h, zx-gesture.c*, turntable.c*, holo-io-overlay.dts, 99-holo-io.rules, Makefile
   device-agent/            # /dev/holo-input reader, mTLS client, renderer socket, model installer
   host/capture-service/    # record3d / .r3d ingestion, ArUco tracking, keyframe selection
-  host/coordinator/        # scheduling, TSDF merge, meshing, LOD export, camera state (camera_control)
+  host/coordinator/        # Python: scan preparation, call to astrea-fuse / astrea-dispatch, meshing, LOD export, camera state (camera_control)
   fusion/                  # C fusion core: preprocessing, per-pixel weights, TSDF integration and block merge (libastrea-fusion.a, astrea-fuse)
-  worker/                  # astrea-worker, the C node that fuses the views it is assigned (links net/ and fusion/)
+  worker/                  # astrea-worker, the C node that fuses the views it is assigned (links net/, fusion/ and jobs/)
+  jobs/                    # C job codec (JOB_ASSIGN / JOB_RESULT <-> fusion objects), shared by the worker and the dispatcher (libastrea-jobs.a)
+  host/dispatcher/         # astrea-dispatch, the C coordinator of the distributed fusion (hub, round robin, failover, exact merge)
   renderer/                # C + raylib, viewer/hologram modes
   common/                  # message definitions and validation, config, Python client of astrea-netd
   net/                     # secure network in C: libastrea-net.a, astrea-netd, astrea-device-agent

@@ -1,25 +1,22 @@
 /* astrea-fuse: single-node fusion. Preprocesses and integrates raw view files into one volume, with the same code as
  * the workers, and writes the volume as raw float32 arrays plus volume.json.
  *
- *   astrea-fuse --out DIR --origin X,Y,Z --voxel-mm V --shape NX,NY,NZ [--truncation-mm T] [--no-weights] [--no-bilinear]
- *               [--min-depth-mm V] [--max-depth-mm V] [--plate-margin-mm V] [--max-height-mm V] [--cylinder-radius-mm V]
- *               [--support-depth-mm V] [--min-support-pixels N] [--min-component-pixels N] [--min-incidence-cosine V]
- *               [--reference-depth-mm V] VIEW.avw...
+ *   astrea-fuse [--out DIR] [--clean-out DIR] [--weights-out DIR] <grid and fusion options> VIEW.avw...
  *
- * The raw formats are described in view-io.c. */
-#include <getopt.h>
+ * `--clean-out` and `--weights-out` write, for the view in position N of the command line, the cleaned depth in
+ * millimetres (`N.depth.f32`) and the per-pixel fusion weights (`N.weights.f32`), float32 and height x width, so the
+ * Python side can use the same preprocessing as the workers (pose refinement, grid fitting) without a second
+ * implementation. Without `--out` no volume is built. The raw formats are described in view-io.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#include "fusion.h"
+#include "fusion-cli.h"
 
-enum { OPT_ORIGIN = 256, OPT_SHAPE, OPT_VOXEL, OPT_TRUNCATION, OPT_NO_WEIGHTS, OPT_NO_BILINEAR, OPT_MIN_DEPTH, OPT_MAX_DEPTH, OPT_PLATE_MARGIN, OPT_MAX_HEIGHT, OPT_CYLINDER, OPT_SUPPORT_DEPTH, OPT_MIN_SUPPORT, OPT_MIN_COMPONENT, OPT_MIN_COSINE, OPT_REFERENCE, OPT_OUT };
-
-static bool ParseTriple(const char *text, double out[3]) {
-    return sscanf(text, "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
-}
+#define OPT_OUT 'o'
+#define OPT_CLEAN_OUT 'c'
+#define OPT_WEIGHTS_OUT 'w'
 
 static double Now(void) {
     struct timespec now;
@@ -27,73 +24,89 @@ static double Now(void) {
     return (double)now.tv_sec + (double)now.tv_nsec * 1e-9;
 }
 
+static void Usage(const char *program) {
+    fprintf(stderr, "usage: %s [--out DIR] [--clean-out DIR] [--weights-out DIR] %s VIEW.avw...\n", program, FUSION_USAGE);
+}
+
+typedef struct {
+    const char *volumeDirectory;
+    const char *cleanDirectory;
+    const char *weightsDirectory;
+} Outputs;
+
+static bool WriteFloats(const char *directory, size_t position, const char *suffix, const float *data, size_t count) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%zu.%s.f32", directory, position, suffix);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) return false;
+    bool ok = fwrite(data, sizeof(float), count, file) == count;
+    return fclose(file) == 0 && ok;
+}
+
+static bool WriteDiagnostics(const FusionCli *cli, const Outputs *outputs, const View *view, size_t position) {
+    size_t pixels = (size_t)view->width * (size_t)view->height;
+    float *cleaned = PreprocessView(view, &cli->params);
+    float *weights = cleaned != NULL && outputs->weightsDirectory != NULL ? ComputeViewWeights(cleaned, view->width, view->height, &view->intrinsics, &cli->params) : NULL;
+    bool ok = cleaned != NULL && (outputs->cleanDirectory == NULL || WriteFloats(outputs->cleanDirectory, position, "depth", cleaned, pixels)) &&
+              (outputs->weightsDirectory == NULL || (weights != NULL && WriteFloats(outputs->weightsDirectory, position, "weights", weights, pixels)));
+    free(cleaned);
+    free(weights);
+    return ok;
+}
+
+static bool FuseFiles(const FusionCli *cli, const Outputs *outputs, char **paths, int count, Volume *volume, uint32_t *indices, double *kept, char *error, size_t errorCapacity) {
+    for (int position = 0; position < count; position++) {
+        View view;
+        if (!ViewRead(paths[position], &view, error, errorCapacity)) return false;
+        indices[position] = view.index;
+        bool fused = (outputs->cleanDirectory == NULL && outputs->weightsDirectory == NULL) || WriteDiagnostics(cli, outputs, &view, (size_t)position);
+        fused = fused && (outputs->volumeDirectory == NULL || FuseView(volume, &view, &cli->params, &cli->settings, &kept[position]));
+        ViewFree(&view);
+        if (!fused) {
+            snprintf(error, errorCapacity, "cannot preprocess %s", paths[position]);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
-    static const struct option options[] = {{"out", 1, 0, OPT_OUT}, {"origin", 1, 0, OPT_ORIGIN}, {"shape", 1, 0, OPT_SHAPE}, {"voxel-mm", 1, 0, OPT_VOXEL}, {"truncation-mm", 1, 0, OPT_TRUNCATION},
-                                            {"no-weights", 0, 0, OPT_NO_WEIGHTS}, {"no-bilinear", 0, 0, OPT_NO_BILINEAR}, {"min-depth-mm", 1, 0, OPT_MIN_DEPTH}, {"max-depth-mm", 1, 0, OPT_MAX_DEPTH},
-                                            {"plate-margin-mm", 1, 0, OPT_PLATE_MARGIN}, {"max-height-mm", 1, 0, OPT_MAX_HEIGHT}, {"cylinder-radius-mm", 1, 0, OPT_CYLINDER},
-                                            {"support-depth-mm", 1, 0, OPT_SUPPORT_DEPTH}, {"min-support-pixels", 1, 0, OPT_MIN_SUPPORT}, {"min-component-pixels", 1, 0, OPT_MIN_COMPONENT},
-                                            {"min-incidence-cosine", 1, 0, OPT_MIN_COSINE}, {"reference-depth-mm", 1, 0, OPT_REFERENCE}, {0, 0, 0, 0}};
-    GridSpec grid = {{0, 0, 0}, 0, {0, 0, 0}};
-    PreprocessParams params = PreprocessDefaults();
-    FusionSettings settings = FusionDefaults();
-    const char *outDirectory = NULL;
-    double shape[3] = {0, 0, 0};
-    bool haveOrigin = false, haveShape = false;
+    static const struct option options[] = {{"out", 1, 0, OPT_OUT}, {"clean-out", 1, 0, OPT_CLEAN_OUT}, {"weights-out", 1, 0, OPT_WEIGHTS_OUT}, FUSION_LONG_OPTIONS, {0, 0, 0, 0}};
+    FusionCli cli;
+    FusionCliInit(&cli);
+    Outputs outputs = {NULL, NULL, NULL};
     int option;
     while ((option = getopt_long(argc, argv, "", options, NULL)) != -1) {
-        switch (option) {
-            case OPT_OUT: outDirectory = optarg; break;
-            case OPT_ORIGIN: haveOrigin = ParseTriple(optarg, grid.originMm); break;
-            case OPT_SHAPE: haveShape = ParseTriple(optarg, shape); break;
-            case OPT_VOXEL: grid.voxelMm = atof(optarg); break;
-            case OPT_TRUNCATION: settings.truncationMm = atof(optarg); break;
-            case OPT_NO_WEIGHTS: settings.weights = false; break;
-            case OPT_NO_BILINEAR: settings.bilinear = false; break;
-            case OPT_MIN_DEPTH: params.minDepthMm = atof(optarg); break;
-            case OPT_MAX_DEPTH: params.maxDepthMm = atof(optarg); break;
-            case OPT_PLATE_MARGIN: params.plateMarginMm = atof(optarg); break;
-            case OPT_MAX_HEIGHT: params.maxHeightMm = atof(optarg); break;
-            case OPT_CYLINDER: params.cylinderRadiusMm = atof(optarg); break;
-            case OPT_SUPPORT_DEPTH: params.supportDepthMm = atof(optarg); break;
-            case OPT_MIN_SUPPORT: params.minSupportPixels = atoll(optarg); break;
-            case OPT_MIN_COMPONENT: params.minComponentPixels = atoll(optarg); break;
-            case OPT_MIN_COSINE: params.minIncidenceCosine = atof(optarg); break;
-            case OPT_REFERENCE: params.referenceDepthMm = atof(optarg); break;
-            default: return 2;
+        if (option == OPT_OUT) outputs.volumeDirectory = optarg;
+        else if (option == OPT_CLEAN_OUT) outputs.cleanDirectory = optarg;
+        else if (option == OPT_WEIGHTS_OUT) outputs.weightsDirectory = optarg;
+        else if (!FusionCliHandle(&cli, option, optarg)) {
+            Usage(argv[0]);
+            return 2;
         }
     }
     int viewCount = argc - optind;
-    if (outDirectory == NULL || !haveOrigin || !haveShape || grid.voxelMm <= 0 || viewCount < 1) {
-        fprintf(stderr, "usage: %s --out DIR --origin X,Y,Z --voxel-mm V --shape NX,NY,NZ [options] VIEW.avw...\n", argv[0]);
+    bool anyOutput = outputs.volumeDirectory != NULL || outputs.cleanDirectory != NULL || outputs.weightsDirectory != NULL;
+    bool needsGrid = outputs.volumeDirectory != NULL;
+    if (!anyOutput || viewCount < 1 || (needsGrid && !FusionCliComplete(&cli))) {
+        Usage(argv[0]);
         return 2;
     }
-    for (int axis = 0; axis < 3; axis++) grid.shape[axis] = (int64_t)shape[axis];
-
     Volume volume;
-    if (!VolumeInit(&volume, &grid, settings.truncationMm)) {
-        fprintf(stderr, "astrea-fuse: cannot allocate a volume of %llu bytes\n", (unsigned long long)GridMemoryBytes(&grid));
+    memset(&volume, 0, sizeof(volume));
+    if (needsGrid && !VolumeInit(&volume, &cli.grid, cli.settings.truncationMm)) {
+        fprintf(stderr, "astrea-fuse: cannot allocate a volume of %llu bytes\n", (unsigned long long)GridMemoryBytes(&cli.grid));
         return 1;
     }
     uint32_t *indices = calloc((size_t)viewCount, sizeof(uint32_t));
     double *kept = calloc((size_t)viewCount, sizeof(double));
-    char error[256];
+    char error[256] = "";
     double started = Now();
-    for (int position = 0; position < viewCount; position++) {
-        View view;
-        if (!ViewRead(argv[optind + position], &view, error, sizeof(error)) || !FuseView(&volume, &view, &params, &settings, &kept[position])) {
-            fprintf(stderr, "astrea-fuse: %s\n", error);
-            return 1;
-        }
-        indices[position] = view.index;
-        ViewFree(&view);
-    }
-    double seconds = Now() - started;
-    if (!VolumeWriteRaw(&volume, outDirectory, indices, kept, (size_t)viewCount, seconds, error, sizeof(error))) {
-        fprintf(stderr, "astrea-fuse: %s\n", error);
-        return 1;
-    }
+    bool ok = indices != NULL && kept != NULL && FuseFiles(&cli, &outputs, argv + optind, viewCount, &volume, indices, kept, error, sizeof(error)) &&
+              (!needsGrid || VolumeWriteRaw(&volume, outputs.volumeDirectory, indices, kept, (size_t)viewCount, Now() - started, error, sizeof(error)));
+    if (!ok) fprintf(stderr, "astrea-fuse: %s\n", error[0] != '\0' ? error : "out of memory");
     VolumeFree(&volume);
     free(indices);
     free(kept);
-    return 0;
+    return ok ? 0 : 1;
 }

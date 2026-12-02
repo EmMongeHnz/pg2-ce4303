@@ -118,11 +118,18 @@ static bool RemoveSmallComponents(float *depthMm, int width, int height, int64_t
     return true;
 }
 
-float *PreprocessView(const View *view, const PreprocessParams *params) {
+float *DepthInMillimetres(const View *view) {
     size_t count = (size_t)view->width * (size_t)view->height;
     float *depthMm = malloc(count * sizeof(float));
     if (depthMm == NULL) return NULL;
     for (size_t index = 0; index < count; index++) depthMm[index] = view->depthM[index] * MM_PER_METRE;
+    return depthMm;
+}
+
+float *PreprocessView(const View *view, const PreprocessParams *params) {
+    size_t count = (size_t)view->width * (size_t)view->height;
+    float *depthMm = DepthInMillimetres(view);
+    if (depthMm == NULL) return NULL;
     ZeroOutsideDepthRange(depthMm, count, params);
     CropToObjectVolume(depthMm, view, params);
     if (!RemoveUnsupportedPixels(depthMm, view->width, view->height, params->supportDepthMm, params->minSupportPixels) ||

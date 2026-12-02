@@ -18,7 +18,7 @@ PreprocessParams PreprocessDefaults(void) {
 }
 
 FusionSettings FusionDefaults(void) {
-    FusionSettings settings = {DEFAULT_TRUNCATION_MM, true, true};
+    FusionSettings settings = {DEFAULT_TRUNCATION_MM, true, true, true};
     return settings;
 }
 
@@ -190,7 +190,7 @@ void VolumeIntegrate(Volume *volume, const float *depthMm, const float *weights,
 }
 
 bool FuseView(Volume *volume, const View *view, const PreprocessParams *params, const FusionSettings *settings, double *keptPercent) {
-    float *cleaned = PreprocessView(view, params);
+    float *cleaned = settings->preprocess ? PreprocessView(view, params) : DepthInMillimetres(view);
     if (cleaned == NULL) return false;
     float *weights = NULL;
     if (settings->weights) {

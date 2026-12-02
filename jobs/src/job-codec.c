@@ -355,10 +355,10 @@ AssembleStatus AssemblerAdd(AssignAssembler *assembler, const unsigned char *pay
 
 /* ----- encoding ----- */
 
-static void WriteBlob(MpWriter *out, const int64_t *shape, size_t dimensions, const unsigned char *compressed, size_t compressedBytes) {
+static void WriteBlob(MpWriter *out, const char *dtype, const int64_t *shape, size_t dimensions, const unsigned char *compressed, size_t compressedBytes) {
     MpMapHeader(out, 4);
     MpStr(out, "dtype");
-    MpStr(out, "<f4");
+    MpStr(out, dtype);
     MpStr(out, "shape");
     MpArrayHeader(out, (uint32_t)dimensions);
     for (size_t axis = 0; axis < dimensions; axis++) MpUint(out, (uint64_t)shape[axis]);
@@ -368,19 +368,23 @@ static void WriteBlob(MpWriter *out, const int64_t *shape, size_t dimensions, co
     MpBin(out, compressed, compressedBytes);
 }
 
-static bool WriteCompressedBlob(MpWriter *out, const float *data, size_t count, const int64_t *shape, size_t dimensions, size_t *payloadBytes) {
-    size_t bound = ZSTD_compressBound(count * sizeof(float));
+static bool WriteCompressedBytes(MpWriter *out, const char *dtype, const void *data, size_t byteCount, const int64_t *shape, size_t dimensions, size_t *payloadBytes) {
+    size_t bound = ZSTD_compressBound(byteCount);
     unsigned char *compressed = malloc(bound);
     if (compressed == NULL) return false;
-    size_t produced = ZSTD_compress(compressed, bound, data, count * sizeof(float), ZSTD_LEVEL);
+    size_t produced = ZSTD_compress(compressed, bound, data, byteCount, ZSTD_LEVEL);
     if (ZSTD_isError(produced)) {
         free(compressed);
         return false;
     }
-    WriteBlob(out, shape, dimensions, compressed, produced);
+    WriteBlob(out, dtype, shape, dimensions, compressed, produced);
     *payloadBytes += produced;
     free(compressed);
     return true;
+}
+
+static bool WriteCompressedFloats(MpWriter *out, const float *data, size_t count, const int64_t *shape, size_t dimensions, size_t *payloadBytes) {
+    return WriteCompressedBytes(out, "<f4", data, count * sizeof(float), shape, dimensions, payloadBytes);
 }
 
 void EncodedBlocksInit(EncodedBlockList *list) {
@@ -406,11 +410,11 @@ static bool EncodeBlock(EncodedBlock *encoded, const VolumeBlock *block) {
     MpArrayHeader(&encoded->encoded, 3);
     for (int axis = 0; axis < 3; axis++) MpUint(&encoded->encoded, (uint64_t)block->shape[axis]);
     MpStr(&encoded->encoded, "tsdf");
-    bool ok = WriteCompressedBlob(&encoded->encoded, block->tsdf, voxels, block->shape, 3, &encoded->payloadBytes);
+    bool ok = WriteCompressedFloats(&encoded->encoded, block->tsdf, voxels, block->shape, 3, &encoded->payloadBytes);
     MpStr(&encoded->encoded, "weight");
-    ok = ok && WriteCompressedBlob(&encoded->encoded, block->weight, voxels, block->shape, 3, &encoded->payloadBytes);
+    ok = ok && WriteCompressedFloats(&encoded->encoded, block->weight, voxels, block->shape, 3, &encoded->payloadBytes);
     MpStr(&encoded->encoded, "color");
-    ok = ok && WriteCompressedBlob(&encoded->encoded, block->color, voxels * 3, colorShape, 4, &encoded->payloadBytes);
+    ok = ok && WriteCompressedFloats(&encoded->encoded, block->color, voxels * 3, colorShape, 4, &encoded->payloadBytes);
     return ok && !encoded->encoded.failed;
 }
 
@@ -497,4 +501,300 @@ bool SendErrorResult(const char *jobId, const char *message, PartSender send, vo
     bool sent = !payload.failed && send(payload.data, payload.size, user);
     MpWriterFree(&payload);
     return sent;
+}
+
+/* ----- coordinator side: JOB_ASSIGN encoding ----- */
+
+typedef struct {
+    MpWriter bytes;
+    size_t blobBytes;
+} ViewPayload;
+
+static bool EncodeView(const View *view, ViewPayload *out) {
+    MpWriterInit(&out->bytes);
+    out->blobBytes = 0;
+    size_t pixels = (size_t)view->width * (size_t)view->height;
+    int64_t rgbShape[3] = {view->height, view->width, 3}, depthShape[2] = {view->height, view->width};
+    const Intrinsics *k = &view->intrinsics;
+    MpWriter *w = &out->bytes;
+    MpMapHeader(w, 6);
+    MpStr(w, "index");
+    MpUint(w, view->index);
+    MpStr(w, "intrinsics");
+    MpMapHeader(w, 6);
+    MpStr(w, "fx");
+    MpFloat64(w, k->fx);
+    MpStr(w, "fy");
+    MpFloat64(w, k->fy);
+    MpStr(w, "cx");
+    MpFloat64(w, k->cx);
+    MpStr(w, "cy");
+    MpFloat64(w, k->cy);
+    MpStr(w, "width");
+    MpUint(w, (uint64_t)k->width);
+    MpStr(w, "height");
+    MpUint(w, (uint64_t)k->height);
+    MpStr(w, "rotation");
+    MpArrayHeader(w, 9);
+    for (int item = 0; item < 9; item++) MpFloat64(w, view->rotation[item]);
+    MpStr(w, "translationMm");
+    MpArrayHeader(w, 3);
+    for (int item = 0; item < 3; item++) MpFloat64(w, view->translationMm[item]);
+    MpStr(w, "rgb");
+    bool ok = WriteCompressedBytes(w, "|u1", view->rgb, pixels * 3, rgbShape, 3, &out->blobBytes);
+    MpStr(w, "depthM");
+    ok = ok && WriteCompressedBytes(w, "<f4", view->depthM, pixels * sizeof(float), depthShape, 2, &out->blobBytes);
+    return ok && !w->failed;
+}
+
+static void WriteAssignHeader(MpWriter *out, const char *jobId, size_t part, size_t parts, const GridSpec *grid, const PreprocessParams *params, const FusionSettings *fusion, size_t viewsInPart) {
+    MpMapHeader(out, 7);
+    MpStr(out, "jobId");
+    MpStr(out, jobId);
+    MpStr(out, "part");
+    MpUint(out, part);
+    MpStr(out, "parts");
+    MpUint(out, parts);
+    MpStr(out, "grid");
+    MpMapHeader(out, 3);
+    MpStr(out, "originMm");
+    MpArrayHeader(out, 3);
+    for (int axis = 0; axis < 3; axis++) MpFloat64(out, grid->originMm[axis]);
+    MpStr(out, "voxelMm");
+    MpFloat64(out, grid->voxelMm);
+    MpStr(out, "shape");
+    MpArrayHeader(out, 3);
+    for (int axis = 0; axis < 3; axis++) MpUint(out, (uint64_t)grid->shape[axis]);
+    MpStr(out, "truncationMm");
+    MpFloat64(out, fusion->truncationMm);
+    MpStr(out, "params");
+    MpMapHeader(out, 3);
+    MpStr(out, "preprocess");
+    MpMapHeader(out, 10);
+    MpStr(out, "minDepthMm");
+    MpFloat64(out, params->minDepthMm);
+    MpStr(out, "maxDepthMm");
+    MpFloat64(out, params->maxDepthMm);
+    MpStr(out, "plateMarginMm");
+    MpFloat64(out, params->plateMarginMm);
+    MpStr(out, "maxHeightMm");
+    MpFloat64(out, params->maxHeightMm);
+    MpStr(out, "cylinderRadiusMm");
+    MpFloat64(out, params->cylinderRadiusMm);
+    MpStr(out, "supportDepthMm");
+    MpFloat64(out, params->supportDepthMm);
+    MpStr(out, "minSupportPixels");
+    MpInt(out, params->minSupportPixels);
+    MpStr(out, "minComponentPixels");
+    MpInt(out, params->minComponentPixels);
+    MpStr(out, "minIncidenceCosine");
+    MpFloat64(out, params->minIncidenceCosine);
+    MpStr(out, "referenceDepthMm");
+    MpFloat64(out, params->referenceDepthMm);
+    MpStr(out, "weights");
+    MpBool(out, fusion->weights);
+    MpStr(out, "bilinear");
+    MpBool(out, fusion->bilinear);
+    MpStr(out, "views");
+    MpArrayHeader(out, (uint32_t)viewsInPart);
+}
+
+/* Views go into a part until the next one would pass MAX_PART_BYTES of compressed pixels; the first part always exists. */
+static size_t NextViewGroupEnd(const ViewPayload *payloads, size_t count, size_t start) {
+    size_t bytes = 0, end = start;
+    while (end < count && (end == start || bytes + payloads[end].blobBytes <= MAX_PART_BYTES)) bytes += payloads[end++].blobBytes;
+    return end;
+}
+
+bool SendAssignParts(const char *jobId, const GridSpec *grid, const PreprocessParams *params, const FusionSettings *fusion, const View *const *views, size_t viewCount,
+                     PartSender send, void *user, size_t *sentBytes, char *error, size_t errorCapacity) {
+    ViewPayload *payloads = calloc(viewCount > 0 ? viewCount : 1, sizeof(ViewPayload));
+    if (payloads == NULL) {
+        SetError(error, errorCapacity, "out of memory");
+        return false;
+    }
+    bool ok = true;
+    *sentBytes = 0;
+    for (size_t position = 0; position < viewCount && ok; position++) {
+        ok = EncodeView(views[position], &payloads[position]);
+        *sentBytes += payloads[position].blobBytes;
+    }
+    size_t groupCount = 0;
+    for (size_t start = 0; ok && (start < viewCount || groupCount == 0); start = NextViewGroupEnd(payloads, viewCount, start)) groupCount++;
+    size_t start = 0;
+    for (size_t group = 0; ok && group < groupCount; group++) {
+        size_t end = NextViewGroupEnd(payloads, viewCount, start);
+        MpWriter message;
+        MpWriterInit(&message);
+        WriteAssignHeader(&message, jobId, group, groupCount, grid, params, fusion, end - start);
+        for (size_t position = start; position < end; position++) MpRaw(&message, payloads[position].bytes.data, payloads[position].bytes.size);
+        ok = !message.failed && send(message.data, message.size, user);
+        MpWriterFree(&message);
+        start = end;
+    }
+    for (size_t position = 0; position < viewCount; position++) MpWriterFree(&payloads[position].bytes);
+    free(payloads);
+    if (!ok) SetError(error, errorCapacity, "could not send the job to the worker");
+    return ok;
+}
+
+/* ----- coordinator side: JOB_RESULT collection ----- */
+
+void ResultCollectorInit(ResultCollector *collector) {
+    memset(collector, 0, sizeof(*collector));
+}
+
+void ResultCollectorFree(ResultCollector *collector) {
+    if (collector->payloads != NULL) {
+        for (int64_t part = 0; part < collector->parts; part++) free(collector->payloads[part]);
+    }
+    free(collector->payloads);
+    free(collector->sizes);
+    free(collector->viewIndices);
+    free(collector->keptPercent);
+    memset(collector, 0, sizeof(*collector));
+}
+
+#define MAX_STATISTICS (1u << 20)
+
+static bool ReadFirstPart(ResultCollector *collector, const unsigned char *payload, size_t size) {
+    char status[16];
+    if (!MpGetString(payload, size, "status", status, sizeof(status)) || (strcmp(status, "ok") != 0 && strcmp(status, "error") != 0) ||
+        !MpGetString(payload, size, "error", collector->error, sizeof(collector->error)) || !MpGetNumber(payload, size, "elapsedS", &collector->elapsedS)) {
+        return false;
+    }
+    collector->ok = strcmp(status, "ok") == 0;
+    MpReader reader;
+    size_t count;
+    if (!MpOpenArray(payload, size, "viewIndices", &reader, &count) || count > MAX_STATISTICS) return false;
+    collector->viewIndices = calloc(count > 0 ? count : 1, sizeof(uint32_t));
+    collector->statCount = count;
+    for (size_t position = 0; collector->viewIndices != NULL && position < count; position++) {
+        MpValue item;
+        if (!MpReadValue(&reader, &item) || item.type != MP_UINT || item.unsignedInteger > UINT32_MAX) return false;
+        collector->viewIndices[position] = (uint32_t)item.unsignedInteger;
+    }
+    size_t keptCount = 0;
+    if (MpOpenArray(payload, size, "keptPercent", &reader, &keptCount)) {
+        if (keptCount > MAX_STATISTICS) return false;
+        collector->keptPercent = calloc(keptCount > 0 ? keptCount : 1, sizeof(double));
+        for (size_t position = 0; collector->keptPercent != NULL && position < keptCount; position++) {
+            MpValue item;
+            if (!MpReadValue(&reader, &item) || !MpNumber(&item, &collector->keptPercent[position])) return false;
+        }
+        collector->statCount = keptCount;
+    } else {
+        collector->statCount = 0;
+    }
+    return collector->viewIndices != NULL;
+}
+
+AssembleStatus ResultCollectorAdd(ResultCollector *collector, const unsigned char *payload, size_t size, char *error, size_t errorCapacity) {
+    char jobId[JOB_ID_BYTES];
+    int64_t part, parts;
+    MpReader blocks;
+    size_t blockCount;
+    if (!MpIsValidMap(payload, size) || !MpGetString(payload, size, "jobId", jobId, sizeof(jobId)) || !MpGetInt(payload, size, "part", &part) || !MpGetInt(payload, size, "parts", &parts) ||
+        parts < 1 || part < 0 || part >= parts || !MpOpenArray(payload, size, "blocks", &blocks, &blockCount)) {
+        SetError(error, errorCapacity, "the result part has missing or invalid fields");
+        return ASSEMBLE_INVALID;
+    }
+    if (parts > MAX_JOB_PARTS) {
+        SetError(error, errorCapacity, "job '%s' announces %lld parts, above %d", jobId, (long long)parts, MAX_JOB_PARTS);
+        return ASSEMBLE_INVALID;
+    }
+    if (!collector->started) {
+        collector->payloads = calloc((size_t)parts, sizeof(unsigned char *));
+        collector->sizes = calloc((size_t)parts, sizeof(size_t));
+        if (collector->payloads == NULL || collector->sizes == NULL) {
+            SetError(error, errorCapacity, "out of memory");
+            return ASSEMBLE_INVALID;
+        }
+        snprintf(collector->jobId, sizeof(collector->jobId), "%s", jobId);
+        collector->parts = parts;
+        collector->started = true;
+    } else if (strcmp(collector->jobId, jobId) != 0 || collector->parts != parts || collector->payloads[part] != NULL) {
+        SetError(error, errorCapacity, "part %lld of job '%s' does not fit the result being collected", (long long)part, jobId);
+        return ASSEMBLE_INVALID;
+    }
+    collector->payloads[part] = malloc(size);
+    if (collector->payloads[part] == NULL) {
+        SetError(error, errorCapacity, "out of memory");
+        return ASSEMBLE_INVALID;
+    }
+    memcpy(collector->payloads[part], payload, size);
+    collector->sizes[part] = size;
+    if (part == 0 && !ReadFirstPart(collector, payload, size)) {
+        SetError(error, errorCapacity, "the first result part has missing or invalid statistics");
+        return ASSEMBLE_INVALID;
+    }
+    return ++collector->received == collector->parts ? ASSEMBLE_COMPLETE : ASSEMBLE_PENDING;
+}
+
+static bool ReadBlockGeometry(const unsigned char *span, size_t length, const GridSpec *grid, VolumeBlock *block) {
+    if (!MpGetIntArray(span, length, "startIndex", block->start, 3) || !MpGetIntArray(span, length, "shape", block->shape, 3)) return false;
+    for (int axis = 0; axis < 3; axis++) {
+        if (block->start[axis] < 0 || block->shape[axis] < 1 || block->start[axis] > grid->shape[axis] - block->shape[axis]) return false;
+    }
+    return true;
+}
+
+static float *DecodeBlockArray(const unsigned char *span, size_t length, const char *key, const int64_t *shape, size_t dimensions, size_t voxels, size_t *compressedBytes, char *error, size_t errorCapacity) {
+    const unsigned char *blobSpan;
+    size_t blobLength;
+    ArrayBlob blob;
+    if (!MpFindSpan(span, length, key, &blobSpan, &blobLength) || !ParseBlob(blobSpan, blobLength, &blob, error, errorCapacity)) {
+        SetError(error, errorCapacity, "a block has no '%s' array", key);
+        return NULL;
+    }
+    if (strcmp(blob.dtype, "<f4") != 0 || blob.dimensions != dimensions) {
+        SetError(error, errorCapacity, "a block array '%s' is not float32 with %zu dimensions", key, dimensions);
+        return NULL;
+    }
+    for (size_t axis = 0; axis < dimensions; axis++) {
+        if (blob.shape[axis] != (axis < 3 ? shape[axis] : 3)) {
+            SetError(error, errorCapacity, "a block array '%s' does not match the block shape", key);
+            return NULL;
+        }
+    }
+    *compressedBytes += blob.dataLength;
+    return (float *)BlobBytes(&blob, voxels * (dimensions == 4 ? 3 : 1) * sizeof(float), error, errorCapacity);
+}
+
+static bool MergeBlockSpan(const unsigned char *span, size_t length, Volume *volume, size_t *receivedBytes, char *error, size_t errorCapacity) {
+    VolumeBlock block;
+    memset(&block, 0, sizeof(block));
+    if (!ReadBlockGeometry(span, length, &volume->grid, &block)) {
+        SetError(error, errorCapacity, "a block does not fit in the grid");
+        return false;
+    }
+    size_t voxels = (size_t)(block.shape[0] * block.shape[1] * block.shape[2]);
+    block.tsdf = DecodeBlockArray(span, length, "tsdf", block.shape, 3, voxels, receivedBytes, error, errorCapacity);
+    block.weight = block.tsdf != NULL ? DecodeBlockArray(span, length, "weight", block.shape, 3, voxels, receivedBytes, error, errorCapacity) : NULL;
+    block.color = block.weight != NULL ? DecodeBlockArray(span, length, "color", block.shape, 4, voxels, receivedBytes, error, errorCapacity) : NULL;
+    bool ok = block.color != NULL && VolumeMergeBlock(volume, &block);
+    free(block.tsdf);
+    free(block.weight);
+    free(block.color);
+    return ok;
+}
+
+bool ResultMergeInto(const ResultCollector *collector, Volume *volume, size_t *blockCount, size_t *receivedBytes, char *error, size_t errorCapacity) {
+    *blockCount = 0;
+    *receivedBytes = 0;
+    for (int64_t part = 0; part < collector->parts; part++) {
+        MpReader reader;
+        size_t count;
+        if (!MpOpenArray(collector->payloads[part], collector->sizes[part], "blocks", &reader, &count)) return false;
+        for (size_t position = 0; position < count; position++) {
+            const unsigned char *span;
+            size_t length;
+            if (!MpNextSpan(&reader, &span, &length) || !MergeBlockSpan(span, length, volume, receivedBytes, error, errorCapacity)) {
+                if (error[0] == '\0') SetError(error, errorCapacity, "a block is malformed");
+                return false;
+            }
+            (*blockCount)++;
+        }
+    }
+    return true;
 }

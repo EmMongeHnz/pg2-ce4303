@@ -44,10 +44,13 @@ typedef struct {
     double referenceDepthMm;
 } PreprocessParams;
 
+/* `preprocess` is false only for tests that integrate a depth map as it is (converted to millimetres, nothing removed);
+ * the workers always preprocess. */
 typedef struct {
     double truncationMm;
     bool weights;
     bool bilinear;
+    bool preprocess;
 } FusionSettings;
 
 /* `xCamera = rotation * xPlate + translationMm`, rotation row-major. `depthM` is metres, 0 meaning no measurement;
@@ -95,6 +98,8 @@ int64_t VolumeIndex(const GridSpec *grid, int64_t ix, int64_t iy, int64_t iz);
 
 /* Cleaned depth in millimetres with 0 where a pixel was removed (width * height floats, caller frees). */
 float *PreprocessView(const View *view, const PreprocessParams *params);
+/* The depth converted to millimetres with nothing removed (width * height floats, caller frees). */
+float *DepthInMillimetres(const View *view);
 /* Per-pixel fusion weight of the cleaned depth (width * height floats, caller frees). */
 float *ComputeViewWeights(const float *cleanedDepthMm, int width, int height, const Intrinsics *intrinsics, const PreprocessParams *params);
 double KeptPercent(const View *view, const float *cleanedDepthMm);

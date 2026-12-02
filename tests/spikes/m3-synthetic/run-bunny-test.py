@@ -29,9 +29,10 @@ from astrea_common.glb import WriteGlb
 from astrea_common.mesh import ReadAsciiPly, TriangleMesh
 from astrea_common.rotations import RotationAboutAxis
 from astrea_common.rgbd_frame import Intrinsics
-from astrea_common.tsdf import GridSpec, TsdfVolume
+from astrea_common.fusion import FuseViews, FusionSettings
+from astrea_common.tsdf import TRUNCATION_VOXELS, GridSpec, TsdfVolume
 from astrea_common.view_package import ViewPackage
-from astrea_common.view_preprocess import ComputeViewWeights, PreprocessParams
+from astrea_common.view_preprocess import PreprocessParams
 from capture_service.ring_pose import RotationErrorDeg
 from capture_service.synthetic_depth import MeshDepthRenderer
 from capture_service.synthetic_ring import ViewPose
@@ -162,10 +163,10 @@ def Main() -> None:
     poses = RefinedPoses(args, depths, truth, measured) if args.refine_poses != "none" else measured
 
     start = time.monotonic()
-    volume = TsdfVolume(GridFor(args, reference))
-    for depth, (rotation, translation) in zip(depths, poses):
-        weights = ComputeViewWeights(depth, INTRINSICS) if args.weights else None
-        volume.Integrate(depth, INTRINSICS, rotation, translation, weights=weights, bilinear=not args.no_bilinear)
+    grid = GridFor(args, reference)
+    views = [ViewPackage(i, np.zeros((*d.shape, 3), np.uint8), d / 1000.0, INTRINSICS, r, t, 0.0, 0.0, 0.0) for i, (d, (r, t)) in enumerate(zip(depths, poses))]
+    settings = FusionSettings(truncationMm=TRUNCATION_VOXELS * grid.voxelMm, weights=args.weights, bilinear=not args.no_bilinear, preprocess=False)
+    volume, _ = FuseViews(views, PreprocessParams(), grid, settings)
     print(f"integrated {len(poses)} views into a {volume.grid.shape} grid at {volume.grid.voxelMm:.2f} mm in {time.monotonic() - start:.1f} s")
 
     start = time.monotonic()

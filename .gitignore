@@ -53,3 +53,5 @@ driver/holo-io/*.dtbo
 net/build-san/
 fusion/build-san/
 worker/build-san/
+jobs/build-san/
+host/dispatcher/build-san/

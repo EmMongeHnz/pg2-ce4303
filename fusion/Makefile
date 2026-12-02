@@ -12,7 +12,7 @@ BUILD := build-san
 endif
 LDLIBS := -lm
 
-LIB_SOURCES := src/tsdf.c src/preprocess.c src/view-io.c
+LIB_SOURCES := src/tsdf.c src/preprocess.c src/view-io.c src/fusion-cli.c
 LIB_OBJECTS := $(patsubst src/%.c,$(BUILD)/%.o,$(LIB_SOURCES))
 
 all: $(BUILD)/libastrea-fusion.a $(BUILD)/astrea-fuse
