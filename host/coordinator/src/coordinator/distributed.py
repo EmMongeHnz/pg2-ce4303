@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -131,6 +132,7 @@ class DispatchRun:
     def _ReadErrors(self) -> None:
         for line in self.process.stderr:
             self._errors.append(line.rstrip("\n"))
+            print(line, end="", file=sys.stderr, flush=True)
 
     def Stop(self) -> None:
         if self.process.poll() is None:

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from astrea_common.config import ConfigError, LoadConfig
+from astrea_common.fusion import FusionError
 from coordinator.distributed import DEFAULT_JOB_TIMEOUT_S, DEFAULT_WAIT_S, DistributedError, DistributedResult, FuseDistributed
 from coordinator.reconstruct import (
     AddPipelineArguments,
@@ -72,7 +73,7 @@ def Main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(asctime)s %(name)s %(message)s")
     try:
         return RunReconstruction(args)
-    except (ConfigError, DistributedError, ValueError, OSError) as error:
+    except (ConfigError, DistributedError, FusionError, ValueError, OSError) as error:
         print(f"astrea-coordinator: {error}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

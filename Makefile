@@ -19,6 +19,8 @@ VIEWER_SOCKET ?= /tmp/astrea-viewer.sock
 HOLOGRAM_SOCKET ?= /tmp/astrea-hologram.sock
 RENDERER_BIN ?= renderer/build/renderer
 WORKER_BIN ?= worker/build/astrea-worker
+DISPATCH_BIN ?= host/dispatcher/build/astrea-dispatch
+FUSE_BIN ?= fusion/build/astrea-fuse
 
 SCAN ?=
 NAME ?=
@@ -98,7 +100,7 @@ worker: $(WORKER_BIN) ## Worker NAME (host, worker-b or pi; pi offers ChaCha20 f
 	$(call require,NAME,worker)
 	$(WORKER_BIN) --config $(CONFIG) --name $(NAME) --verbose $(if $(CHACHA),--prefer-chacha20) $(if $(MAX_GRID_MIB),--max-grid-mib $(MAX_GRID_MIB))
 
-reconstruct: ## Host: distributed reconstruction of SCAN (WORKERS, REFINE, VOXEL_MM, JOB_TIMEOUT, WAIT, OUT)
+reconstruct: $(DISPATCH_BIN) $(FUSE_BIN) ## Host: distributed reconstruction of SCAN (WORKERS, REFINE, VOXEL_MM, JOB_TIMEOUT, WAIT, OUT)
 	$(call require,SCAN,reconstruct)
 	@test -d $(SCANS_DIR)/$(SCAN) || { echo "there is no scan $(SCANS_DIR)/$(SCAN); run: make capture SCAN=$(SCAN)"; exit 1; }
 	uv run astrea-coordinator --config $(CONFIG) --verbose reconstruct $(SCANS_DIR)/$(SCAN) --min-workers $(WORKERS) \
@@ -130,6 +132,12 @@ $(RENDERER_BIN):
 
 $(WORKER_BIN):
 	$(MAKE) -C worker
+
+$(DISPATCH_BIN):
+	$(MAKE) -C host/dispatcher
+
+$(FUSE_BIN):
+	$(MAKE) -C fusion
 
 monitor: ## System monitor of this node (htop)
 	htop

@@ -24,7 +24,7 @@ from typing import Callable, Iterable
 
 import numpy as np
 
-from astrea_common.fusion import DEFAULT_TRUNCATION_MM, CleanedDepthsMm, FuseViews, FusionSettings
+from astrea_common.fusion import DEFAULT_TRUNCATION_MM, CleanedDepthsMm, FuseViews, FusionError, FusionSettings
 from astrea_common.tsdf import BYTES_PER_VOXEL, GridSpec, TsdfVolume
 from astrea_common.view_package import ListViewPaths, ReadView, ViewPackage, WithPose
 from astrea_common.mesh import TriangleMesh
@@ -318,7 +318,7 @@ def Main() -> None:
     outDir = args.out or args.sessions[0] / "model"
     try:
         report = Reconstruct(args.sessions, outDir, ParamsFromArgs(args), settings=SettingsFromArgs(args))
-    except ValueError as error:
+    except (ValueError, FusionError) as error:
         sys.exit(f"reconstruction failed: {error}")
     PrintReport(report, outDir)
     sys.exit(0 if report.passesGate else 1)
