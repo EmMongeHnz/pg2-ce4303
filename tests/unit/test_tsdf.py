@@ -1,21 +1,12 @@
 import numpy as np
 import pytest
 
-from astrea_common.tsdf import MergeVolumes, TsdfVolume
-from sphere_scene import COLOR, INTRINSICS, SMALL_GRID, AroundPoses, SphereDepthMm
-
-
-def Integrate(volume, poses):
-    rgb = np.full((INTRINSICS.height, INTRINSICS.width, 3), COLOR, dtype=np.uint8)
-    for rotation, translation in poses:
-        volume.Integrate(SphereDepthMm(rotation, translation), INTRINSICS, rotation, translation, rgb)
+from sphere_scene import SMALL_GRID, AroundPoses, IntegrateAsGiven, SphereViews, WeightedMerge
 
 
 @pytest.fixture(scope="module")
 def fullVolume():
-    volume = TsdfVolume(SMALL_GRID)
-    Integrate(volume, AroundPoses())
-    return volume
+    return IntegrateAsGiven(SphereViews(AroundPoses()), SMALL_GRID)
 
 
 def test_unobserved_voxels_keep_the_initial_value(fullVolume):
@@ -27,15 +18,12 @@ def test_unobserved_voxels_keep_the_initial_value(fullVolume):
 def test_surface_voxels_carry_the_observed_colour(fullVolume):
     nearSurface = (fullVolume.weight > 0) & (np.abs(fullVolume.tsdf) < 0.5)
     assert nearSurface.sum() > 100
-    assert np.all(fullVolume.color[nearSurface] == COLOR)
+    assert np.all(fullVolume.color[nearSurface] == (200, 100, 50))
 
 
 def test_merging_partial_volumes_equals_integrating_all_views(fullVolume):
-    poses = AroundPoses()
-    first, second = TsdfVolume(SMALL_GRID), TsdfVolume(SMALL_GRID)
-    Integrate(first, poses[::2])
-    Integrate(second, poses[1::2])
-    merged = MergeVolumes(first, second)
+    views = SphereViews(AroundPoses())
+    merged = WeightedMerge(IntegrateAsGiven(views[::2], SMALL_GRID), IntegrateAsGiven(views[1::2], SMALL_GRID))
     assert np.array_equal(merged.weight, fullVolume.weight)
     assert np.abs(merged.tsdf - fullVolume.tsdf).max() < 1e-5
     assert np.abs(merged.color.astype(int) - fullVolume.color.astype(int)).max() <= 1

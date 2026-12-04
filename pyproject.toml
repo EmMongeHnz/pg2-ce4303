@@ -30,9 +30,7 @@ astrea-stream-viewer = "capture_service.stream_viewer:Main"
 astrea-capture = "capture_service.capture:Main"
 astrea-reconstruct = "coordinator.reconstruct:Main"
 astrea-coordinator = "coordinator.__main__:Main"
-astrea-worker = "worker.__main__:Main"
 astrea-device-agent = "device_agent.__main__:Main"
-astrea-host = "coordinator.host_service:Main"
 astrea-net-check = "astrea_common.net_check:Main"
 
 [build-system]
@@ -40,13 +38,12 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["astrea_common", "capture_service", "coordinator", "worker", "device_agent"]
+packages = ["astrea_common", "capture_service", "coordinator", "device_agent"]
 
 [tool.setuptools.package-dir]
 astrea_common = "common/src/astrea_common"
 capture_service = "host/capture-service/src/capture_service"
 coordinator = "host/coordinator/src/coordinator"
-worker = "worker/src/worker"
 device_agent = "device-agent/src/device_agent"
 
 [tool.pytest.ini_options]

@@ -1,4 +1,4 @@
-"""CameraControl: mixing of keyboard, mouse and GPIO buttons, hold timeouts, auto-rotation and emission rate."""
+"""The camera logic of astrea-host (C): mixing of keyboard, mouse and GPIO buttons, hold timeouts, auto-rotation and emission rate."""
 
 import re
 from pathlib import Path
@@ -7,10 +7,22 @@ import pytest
 
 from astrea_common.holo_event import ButtonCode, EventValue
 from astrea_common.messages import InputEvent, InputSource
-from coordinator import camera_control as cc
-from coordinator.camera_control import CameraAction, CameraControl, InputDevice
+from camera_replay import CameraAction, CameraControl, InputDevice
 
-RENDERER_SOURCES = Path(__file__).resolve().parents[2] / "renderer" / "src"
+ROOT = Path(__file__).resolve().parents[2]
+RENDERER_SOURCES = ROOT / "renderer" / "src"
+HOST_HEADER = ROOT / "host" / "service" / "src" / "camera-control.h"
+MOUSE_DEG_PER_PX = 0.3
+AUTO_ROTATE_DEG_PER_S = 20.0
+MIN_ZOOM, MAX_ZOOM = 0.4, 3.0
+
+
+@pytest.fixture(autouse=True)
+def closeReplays():
+    yield
+    exitCodes = [control.Close() for control in CameraControl.instances]
+    CameraControl.instances.clear()
+    assert exitCodes == [0] * len(exitCodes), "a sanitizer build exits with a non-zero code on a memory error"
 
 
 def ButtonEvent(code: ButtonCode, value: EventValue) -> InputEvent:
@@ -22,19 +34,14 @@ def RendererDefines() -> dict[str, float]:
     return {name: float(value) for name, value in re.findall(r"^#define\s+(\w+)\s+(-?[\d.]+)f\s*$", text, re.M)}
 
 
+def HostDefines() -> dict[str, float]:
+    return {name: float(value) for name, value in re.findall(r"^#define\s+(\w+)\s+(-?[\d.]+)\s*$", HOST_HEADER.read_text(), re.M)}
+
+
 def test_constants_mirror_the_renderer():
-    defines = RendererDefines()
-    mirrored = {
-        "DEFAULT_PITCH_DEG": cc.PITCH_DEG,
-        "MIN_ZOOM": cc.MIN_ZOOM,
-        "MAX_ZOOM": cc.MAX_ZOOM,
-        "KEY_YAW_DEG_PER_S": cc.KEY_YAW_DEG_PER_S,
-        "KEY_ZOOM_PER_S": cc.KEY_ZOOM_PER_S,
-        "MOUSE_DEG_PER_PX": cc.MOUSE_DEG_PER_PX,
-        "HOLOGRAM_AUTO_ROTATE_DEG_PER_S": cc.AUTO_ROTATE_DEG_PER_S,
-    }
-    for name, value in mirrored.items():
-        assert value == pytest.approx(defines[name]), name
+    renderer, host = RendererDefines(), HostDefines()
+    for name in ["DEFAULT_PITCH_DEG", "MIN_ZOOM", "MAX_ZOOM", "KEY_YAW_DEG_PER_S", "KEY_ZOOM_PER_S", "MOUSE_DEG_PER_PX", "HOLOGRAM_AUTO_ROTATE_DEG_PER_S"]:
+        assert host[name] == pytest.approx(renderer[name]), name
 
 
 def test_initial_state_is_the_default_view_without_auto_rotation():
@@ -78,11 +85,11 @@ def test_zoom_is_clamped():
     control = CameraControl()
     control.PressKey(CameraAction.ZOOM_IN, 0.0)
     control.PollEmission(30.0)
-    assert control.Snapshot().zoom == cc.MAX_ZOOM
+    assert control.Snapshot().zoom == MAX_ZOOM
     control.ReleaseKey(CameraAction.ZOOM_IN, 30.0)
     control.PressKey(CameraAction.ZOOM_OUT, 30.0)
     control.PollEmission(60.0)
-    assert control.Snapshot().zoom == cc.MIN_ZOOM
+    assert control.Snapshot().zoom == MIN_ZOOM
 
 
 def test_zoom_in_then_out_returns_to_the_start():
@@ -193,7 +200,7 @@ def test_set_models_keeps_the_current_model_when_it_remains():
 def test_mouse_drag_turns_only_horizontally_like_the_renderer():
     control = CameraControl()
     control.ApplyMouseDelta(100.0, 0.0)
-    assert control.Snapshot().yaw == pytest.approx((-100.0 * cc.MOUSE_DEG_PER_PX) % 360.0)
+    assert control.Snapshot().yaw == pytest.approx((-100.0 * MOUSE_DEG_PER_PX) % 360.0)
 
 
 def test_releasing_a_device_stops_its_motion_only():

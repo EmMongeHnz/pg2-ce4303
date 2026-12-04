@@ -7,10 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from coordinator.camera_control import BUTTON_HOLD_TIMEOUT_S
-
-DRIVER = Path(__file__).resolve().parents[2] / "driver" / "holo-io"
+ROOT = Path(__file__).resolve().parents[2]
+DRIVER = ROOT / "driver" / "holo-io"
+HOST_CAMERA_HEADER = ROOT / "host" / "service" / "src" / "camera-control.h"
 REPEATS_PER_HOLD_TIMEOUT = 3
+
+
+def BUTTON_HOLD_TIMEOUT_S() -> float:
+    return float(re.search(r"^#define\s+BUTTON_HOLD_TIMEOUT_S\s+([\d.]+)\s*$", HOST_CAMERA_HEADER.read_text(), re.M).group(1))
 
 
 def IoctlDefines() -> dict[str, int]:
@@ -23,7 +27,7 @@ def EventDefines() -> dict[str, int]:
 
 def test_the_slowest_repeat_leaves_room_for_several_repeats_per_host_timeout():
     defines = IoctlDefines()
-    assert defines["HOLO_REPEAT_MAX_MS"] * REPEATS_PER_HOLD_TIMEOUT <= BUTTON_HOLD_TIMEOUT_S * 1000
+    assert defines["HOLO_REPEAT_MAX_MS"] * REPEATS_PER_HOLD_TIMEOUT <= BUTTON_HOLD_TIMEOUT_S() * 1000
 
 
 def test_timing_defaults_lie_inside_their_ranges():

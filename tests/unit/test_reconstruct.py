@@ -7,7 +7,7 @@ import pytest
 
 from coordinator.reconstruct import ReconstructSettings, Reconstruct
 from sphere_scene import SMALL_GRID
-from test_distributed_equivalence import Views
+from sphere_scene import Views
 
 
 def WriteSession(sessionDir, views) -> None:

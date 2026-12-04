@@ -2,7 +2,7 @@
 #
 #   make help                              # list the targets with their variables
 #   make capture SCAN=figura               # host: start the capture (the turntable is turned by hand)
-#   make worker NAME=host                  # host, laptop B and Pi: one worker per machine
+#   make worker NAME=host                  # host, laptop B and Pi: one worker (C program) per machine
 #   make reconstruct SCAN=figura           # host: distribute the views over the connected workers
 #   make host-service SCAN=figura          # host: camera state service (copies the model first when SCAN is given)
 #   make viewer                            # host: viewer window driven by the service
@@ -18,6 +18,10 @@ MODELS_DIR ?= out/models
 VIEWER_SOCKET ?= /tmp/astrea-viewer.sock
 HOLOGRAM_SOCKET ?= /tmp/astrea-hologram.sock
 RENDERER_BIN ?= renderer/build/renderer
+WORKER_BIN ?= worker/build/astrea-worker
+DISPATCH_BIN ?= host/dispatcher/build/astrea-dispatch
+FUSE_BIN ?= fusion/build/astrea-fuse
+HOST_BIN ?= host/service/build/astrea-host
 
 SCAN ?=
 NAME ?=
@@ -55,16 +59,20 @@ help: ## List the targets
 	@echo "Common variables: SCAN NAME CONFIG [config.toml] MODELS_DIR [out/models] WORKERS [2] REFINE [azimuth] VOXEL_MM"
 	@echo "                  JOB_TIMEOUT WAIT OUT MAX_GRID_MIB CHACHA MODEL RENDERER_PLATFORM [DRM on the Pi]"
 
-build: ## Build the C parts: libholo and the secure network (every machine)
+build: ## Build the C parts: libholo, the secure network, the fusion core, the worker and the dispatcher (every machine)
 	$(MAKE) -C libholo
 	$(MAKE) -C net
+	$(MAKE) -C fusion
+	$(MAKE) -C worker
+	$(MAKE) -C host/dispatcher
+	$(MAKE) -C host/service
 
 renderer: ## Build the renderer (RENDERER_PLATFORM=DRM on the Pi)
 	cmake -S renderer -B renderer/build -DCMAKE_BUILD_TYPE=Release $(if $(RENDERER_PLATFORM),-DRENDERER_PLATFORM=$(RENDERER_PLATFORM))
 	cmake --build renderer/build -j
 
 deps: ## Install the build dependencies with apt (needs sudo)
-	sudo apt install -y build-essential libssl-dev
+	sudo apt install -y build-essential libssl-dev libzstd-dev
 
 open-ports: ## Open the hub ports 7400 and 7401 in the firewall (host, needs sudo)
 	sudo ufw allow 7400/tcp
@@ -90,11 +98,11 @@ capture: ## Host: start the capture of SCAN (turn the plate by hand, q to finish
 	$(call require,SCAN,capture)
 	uv run astrea-capture --name $(SCAN) $(CAPTURE_ARGS)
 
-worker: ## Worker NAME (host, worker-b or pi; pi offers ChaCha20 first)
+worker: $(WORKER_BIN) ## Worker NAME (host, worker-b or pi; pi offers ChaCha20 first)
 	$(call require,NAME,worker)
-	uv run astrea-worker --config $(CONFIG) --name $(NAME) --verbose $(if $(CHACHA),--prefer-chacha20) $(if $(MAX_GRID_MIB),--max-grid-mib $(MAX_GRID_MIB))
+	$(WORKER_BIN) --config $(CONFIG) --name $(NAME) --verbose $(if $(CHACHA),--prefer-chacha20) $(if $(MAX_GRID_MIB),--max-grid-mib $(MAX_GRID_MIB))
 
-reconstruct: ## Host: distributed reconstruction of SCAN (WORKERS, REFINE, VOXEL_MM, JOB_TIMEOUT, WAIT, OUT)
+reconstruct: $(DISPATCH_BIN) $(FUSE_BIN) ## Host: distributed reconstruction of SCAN (WORKERS, REFINE, VOXEL_MM, JOB_TIMEOUT, WAIT, OUT)
 	$(call require,SCAN,reconstruct)
 	@test -d $(SCANS_DIR)/$(SCAN) || { echo "there is no scan $(SCANS_DIR)/$(SCAN); run: make capture SCAN=$(SCAN)"; exit 1; }
 	uv run astrea-coordinator --config $(CONFIG) --verbose reconstruct $(SCANS_DIR)/$(SCAN) --min-workers $(WORKERS) \
@@ -107,8 +115,8 @@ models: ## Host: put the low-detail model of SCAN in the models folder
 	mkdir -p $(MODELS_DIR)
 	cp $(SCANS_DIR)/$(SCAN)/model/lod-low.glb $(MODELS_DIR)/$(SCAN).glb
 
-host-service: $(if $(SCAN),models) ## Host: camera state service; pushes the models to the Pi (SCAN adds that scan first)
-	uv run astrea-host --config $(CONFIG) --models-dir $(MODELS_DIR) --renderer-socket $(VIEWER_SOCKET) --verbose
+host-service: $(if $(SCAN),models) $(HOST_BIN) ## Host: camera state service; pushes the models to the Pi (SCAN adds that scan first)
+	$(HOST_BIN) --config $(CONFIG) --models-dir $(MODELS_DIR) --renderer-socket $(VIEWER_SOCKET) --verbose
 
 viewer: $(RENDERER_BIN) ## Host: viewer window driven by the service (MODEL, default the first model)
 	@test -n "$(if $(MODEL),$(MODEL),$(FIRST_MODEL))" || { echo "there are no models in $(MODELS_DIR); run: make models SCAN=name"; exit 1; }
@@ -124,6 +132,18 @@ hologram: $(RENDERER_BIN) ## Pi: hologram renderer; start it after the agent has
 $(RENDERER_BIN):
 	$(MAKE) renderer
 
+$(WORKER_BIN):
+	$(MAKE) -C worker
+
+$(DISPATCH_BIN):
+	$(MAKE) -C host/dispatcher
+
+$(FUSE_BIN):
+	$(MAKE) -C fusion
+
+$(HOST_BIN):
+	$(MAKE) -C host/service
+
 monitor: ## System monitor of this node (htop)
 	htop
 
@@ -133,8 +153,17 @@ test: ## Run the unit tests
 test-san: ## Build the C parts with the memory sanitizers and run the tests against them
 	$(MAKE) -C libholo SAN=1
 	$(MAKE) -C net SAN=1
-	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent uv run pytest -q
+	$(MAKE) -C fusion SAN=1
+	$(MAKE) -C worker SAN=1
+	$(MAKE) -C host/dispatcher SAN=1
+	$(MAKE) -C host/service SAN=1
+	ASTREA_NETD=$(CURDIR)/net/build-san/astrea-netd ASTREA_DEVICE_AGENT=$(CURDIR)/net/build-san/astrea-device-agent ASTREA_FUSE=$(CURDIR)/fusion/build-san/astrea-fuse ASTREA_WORKER=$(CURDIR)/worker/build-san/astrea-worker ASTREA_DISPATCH=$(CURDIR)/host/dispatcher/build-san/astrea-dispatch ASTREA_HOST=$(CURDIR)/host/service/build-san/astrea-host ASTREA_CAMERA_REPLAY=$(CURDIR)/host/service/build-san/camera-replay uv run pytest -q
 
 clean: ## Remove the C build directories
 	$(MAKE) -C libholo clean
 	$(MAKE) -C net clean
+	$(MAKE) -C fusion clean
+	$(MAKE) -C worker clean
+	$(MAKE) -C jobs clean
+	$(MAKE) -C host/dispatcher clean
+	$(MAKE) -C host/service clean
